@@ -527,7 +527,7 @@ const firstTab = () => (state.role === "viewer" ? "calendar" : "home");
 function go(tab) { state.tab = tab; if (tab !== firstTab()) guardBack(); render(); scrollTo(0, 0); }
 
 function logoHtml() {
-  return '<div class="logo" aria-hidden="true"><img src="icons/icon-512-v2.png" alt=""></div>';
+  return '<div class="logo" aria-hidden="true"><img src="icons/icon-512-v3.png" alt=""></div>';
 }
 function demoBanner() {
   if (SUPA_ON) return "";
@@ -536,8 +536,7 @@ function demoBanner() {
 }
 function renderShell(contentHtml) {
   $("#app").innerHTML =
-    '<header class="topbar"><div class="brand">' + logoHtml() +
-    '<div><h1>منتجع كنف</h1><small>إدارة الحجوزات والعقود</small></div></div>' +
+    '<header class="topbar"><div class="brand"><h1>منتجع كنف</h1><small>إدارة الحجوزات والعقود</small></div>' + logoHtml() +
     (canEdit() ? '<button class="btn small" data-act="new-booking">+ حجز جديد</button>' : "") + "</header>" +
     '<main class="wrap">' + demoBanner() + contentHtml + "</main>" +
     '<nav class="bottomnav" style="grid-template-columns:repeat(' + myTabs().length + ',1fr)">' + myTabs().map((t) =>
@@ -610,7 +609,7 @@ async function downloadContract(c) {
   const signed = c.signed_at ? "وُقّع بتاريخ " + new Date(c.signed_at).toLocaleString("ar-SA-u-ca-gregory-nu-latn") : "";
   if (isSigImage(c.signature)) sections.push({ title: "توقيع الزبون", image: c.signature, text: signed });
   else sections.push({ title: "توقيع الزبون", text: c.signature && !/^data:/i.test(c.signature) ? c.signature + " — " + signed : "لم يُوقّع بعد" });
-  const blob = await KnfPdf.build({ title: "عقد التسكين — منتجع كنف", subtitle: "Accommodation Contract — KNF Resort", status: "حالة الحجز: " + (STATUS_AR[c.status] || c.status), logo: "icons/icon-512-v2.png", footer: "منتجع كنف", sections });
+  const blob = await KnfPdf.build({ title: "عقد التسكين — منتجع كنف", subtitle: "Accommodation Contract — KNF Resort", status: "حالة الحجز: " + (STATUS_AR[c.status] || c.status), logo: "icons/icon-512-v3.png", footer: "منتجع كنف", sections });
   await KnfPdf.save(blob, "عقد كنف " + c.unit + " - " + String(c.guest_name).replace(/[\\/:*?"<>|]/g, " ").trim() + " - " + c.checkin + ".pdf");
 }
 
@@ -1469,8 +1468,7 @@ async function renderGuest(token) {
   }
   const already = !!c.signature;
   $("#app").innerHTML =
-    '<header class="topbar"><div class="brand">' + logoHtml() +
-    "<div><h1>منتجع كنف</h1><small>عقد التسكين</small></div></div></header>" +
+    '<header class="topbar"><div class="brand"><h1>منتجع كنف</h1><small>عقد التسكين</small></div>' + logoHtml() + "</header>" +
     '<main class="wrap">' +
     (already
       ? '<div class="banner ok">✅ عقدك موقّع وحجزك <b>مؤكد</b>. أهلًا وسهلًا بك في كنف.</div>'

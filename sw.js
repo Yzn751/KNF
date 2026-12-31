@@ -1,7 +1,7 @@
 /* كنف PWA — service worker
    يخزّن هيكل التطبيق للعمل دون اتصال، ويحدّثه عند توفر نسخة جديدة.
    طلبات قاعدة البيانات (Supabase) لا تُخزَّن أبدًا. */
-const CACHE = "knf-v18";
+const CACHE = "knf-v19";
 const SHELL = [
   ".",
   "index.html",
@@ -11,10 +11,10 @@ const SHELL = [
   "pdf.js",
   "config.js",
   "manifest.webmanifest",
-  "icons/icon-192-v2.png",
-  "icons/icon-512-v2.png",
-  "icons/maskable-512-v2.png",
-  "icons/apple-touch-icon-v2.png"
+  "icons/icon-192-v3.png",
+  "icons/icon-512-v3.png",
+  "icons/maskable-512-v3.png",
+  "icons/apple-touch-icon-v3.png"
 ];
 
 self.addEventListener("install", (e) => {
