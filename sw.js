@@ -1,7 +1,7 @@
 /* كنف PWA — service worker
    يخزّن هيكل التطبيق للعمل دون اتصال، ويحدّثه عند توفر نسخة جديدة.
    طلبات قاعدة البيانات (Supabase) لا تُخزَّن أبدًا. */
-const CACHE = "knf-v1";
+const CACHE = "knf-v2";
 const SHELL = [
   ".",
   "index.html",

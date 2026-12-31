@@ -59,7 +59,7 @@ const DEFAULT_SETTINGS = {
 const $ = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const money = (n) => (Number(n) || 0).toLocaleString("ar-SA-u-nu-latn") + " ريال";
+const money = (n) => (Number(n) || 0).toLocaleString("ar-SA-u-ca-gregory-nu-latn") + " ريال";
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : "id-" + Date.now() + "-" + Math.random().toString(16).slice(2));
 function newToken() {
   const a = new Uint8Array(32);
@@ -84,7 +84,7 @@ function addDays(iso, n) { const d = parseDate(iso); d.setDate(d.getDate() + n);
 function todayISO() { return toISODate(new Date()); }
 function fmtGreg(iso) {
   if (!iso) return "—";
-  return new Intl.DateTimeFormat("ar-SA-u-nu-latn", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(parseDate(iso));
+  return new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(parseDate(iso));
 }
 function fmtHijri(iso) {
   if (!iso) return "—";
@@ -532,7 +532,7 @@ function renderCalendar() {
   const year = first.getFullYear(), month = first.getMonth();
   const startOffset = first.getDay(); // الأحد=0
   const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const monthName = new Intl.DateTimeFormat("ar-SA-u-nu-latn", { month: "long", year: "numeric" }).format(first);
+  const monthName = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { month: "long", year: "numeric" }).format(first);
   const today = todayISO();
   let cells = "";
   for (let i = 0; i < startOffset; i++) cells += "<td class='dim'></td>";
@@ -758,7 +758,7 @@ function contractHtml(c) {
         (String(c.signature).startsWith("data:image")
           ? '<img class="sigimg" alt="توقيع الزبون" src="' + c.signature + '">'
           : "<p>" + esc(c.signature) + "</p>") +
-        '<p class="hint">وُقّع بتاريخ ' + (c.signed_at ? new Date(c.signed_at).toLocaleString("ar-SA-u-nu-latn") : "—") +
+        '<p class="hint">وُقّع بتاريخ ' + (c.signed_at ? new Date(c.signed_at).toLocaleString("ar-SA-u-ca-gregory-nu-latn") : "—") +
         (c.sign_method === "whatsapp" ? " (موافقة واتساب سجّلها المالك)" :
          c.sign_method === "owner" ? " (على جهاز المالك)" : " (من رابط العقد)") + "</p>"
       : "") +
