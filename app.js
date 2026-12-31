@@ -613,9 +613,9 @@ function openBookingForm(existing, preset) {
     '<label class="f">الوحدة</label><span class="seg" id="f-unit">' +
     UNITS.map((u) => '<button type="button" data-u="' + u + '" class="' + (b.unit === u ? "active" : "") + '">كنف ' + u + "</button>").join("") + "</span>" +
     '<label class="f">اسم الزبون *</label><input type="text" id="f-name" required value="' + esc(b.guest_name) + '">' +
-    '<label class="f">رقم الجوال *</label><input type="tel" id="f-phone" required dir="ltr" style="text-align:left" placeholder="05xxxxxxxx" value="' + esc(b.phone) + '">' +
+    '<label class="f">رقم الجوال *</label><input type="tel" id="f-phone" required dir="ltr" style="text-align:left" placeholder="05xxxxxxxx" inputmode="numeric" maxlength="10" pattern="[0-9]{10}" title="رقم الجوال لازم يكون 10 أرقام" value="' + esc(b.phone) + '">' +
     '<div class="grid cols2"><div><label class="f">الجنسية</label><input type="text" id="f-nat" value="' + esc(b.nationality || "") + '"></div>' +
-    '<div><label class="f">الهوية</label><input type="text" id="f-id" inputmode="numeric" value="' + esc(b.national_id || "") + '"></div></div>' +
+    '<div><label class="f">الهوية</label><input type="text" id="f-id" required inputmode="numeric" maxlength="10" pattern="[0-9]{10}" title="الهوية لازم تكون 10 أرقام" placeholder="10 أرقام" value="' + esc(b.national_id || "") + '"></div></div>' +
     '<label class="f">مصدر الحجز</label><select id="f-source">' +
     SOURCES.map((s) => '<option ' + (b.source === s ? "selected" : "") + ">" + s + "</option>").join("") + "</select>" +
     '<div class="grid cols2"><div><label class="f">تاريخ الدخول *</label><input type="date" id="f-checkin" required value="' + b.checkin + '">' +
@@ -624,10 +624,6 @@ function openBookingForm(existing, preset) {
     '<p class="hint" id="f-checkout-hint"></p></div></div>' +
     '<div class="grid cols2"><div><label class="f">إجمالي الحجز (ريال) *</label><input type="number" id="f-total" min="0" step="any" required value="' + esc(b.total) + '"></div>' +
     '<div><label class="f">التأمين المسترد (ريال)</label><input type="number" id="f-security" min="0" step="any" value="' + esc(b.security_deposit) + '"></div></div>' +
-    '<label class="f">قاعدة العربون</label><select id="f-rule">' +
-    '<option value="half" ' + (b.deposit_rule === "half" ? "selected" : "") + ">نصف المبلغ</option>" +
-    '<option value="fixed1000" ' + (b.deposit_rule === "fixed1000" ? "selected" : "") + ">1000 ريال</option>" +
-    '<option value="eid" ' + (b.deposit_rule === "eid" ? "selected" : "") + ">عيد — نصف المبلغ</option></select>" +
     '<div class="grid cols2"><div><label class="f">العربون (ريال)</label><input type="number" id="f-deposit" min="0" step="any" value="' + esc(b.deposit) + '"></div>' +
     '<div><label class="f">المدفوع فعليًا (ريال)</label><input type="number" id="f-paid" min="0" step="any" value="' + esc(b.paid) + '"></div></div>' +
     '<p class="hint" id="f-remaining"></p>' +
@@ -642,15 +638,13 @@ function openBookingForm(existing, preset) {
   }));
   const recalc = () => {
     const total = Number($("#f-total").value) || 0;
-    const rule = $("#f-rule").value;
-    if (document.activeElement !== $("#f-deposit")) $("#f-deposit").value = depositFor(total, rule) || "";
     const paid = Number($("#f-paid").value) || 0;
     $("#f-remaining").textContent = total ? "المتبقي بعد المدفوع: " + money(Math.max(0, total - paid)) : "";
     const ci = $("#f-checkin").value;
     const n = Math.max(1, Number($("#f-nights").value) || 1);
     if (ci) $("#f-checkout-hint").textContent = "الخروج: " + fmtGreg(addDays(ci, n)) + " " + fmtTime(state.settings.checkout_time);
   };
-  ["f-total", "f-rule", "f-paid", "f-checkin", "f-nights"].forEach((id) =>
+  ["f-total", "f-paid", "f-checkin", "f-nights"].forEach((id) =>
     $("#" + id, modal).addEventListener("input", recalc));
   recalc();
   $("#f-cancel", modal).addEventListener("click", closeModal);
@@ -666,7 +660,14 @@ function openBookingForm(existing, preset) {
         : "تعارض: كنف " + unit + " محجوزة لـ" + conflict.item.guest_name + " في هذه التواريخ.");
       return;
     }
-    const rule = $("#f-rule").value;
+    const rule = "half";
+    const digits = (v) => String(v).replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/\D/g, "");
+    const phoneDigits = digits($("#f-phone").value);
+    const idDigits = digits($("#f-id").value);
+    if (phoneDigits.length !== 10) { toast("رقم الجوال لازم يكون 10 أرقام بالضبط."); $("#f-phone").focus(); return; }
+    if (idDigits.length !== 10) { toast("رقم الهوية لازم يكون 10 أرقام بالضبط."); $("#f-id").focus(); return; }
+    $("#f-phone").value = phoneDigits;
+    $("#f-id").value = idDigits;
     const rec = Object.assign({}, b, {
       unit,
       guest_name: $("#f-name").value.trim(),
