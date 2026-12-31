@@ -568,22 +568,19 @@ async function sendWhatsApp(id) {
 async function downloadContract(c) {
   const lines = (t) => String(t).split("\n").filter((s) => s.trim());
   const remaining = Math.max(0, (Number(c.total) || 0) - (Number(c.paid) || 0));
-  const created = c.created_at ? toISODate(new Date(c.created_at)) : c.checkin;
-  const when = (d, t) => fmtGreg(d) + " — " + fmtHijri(d) + (t ? " — الساعة " + fmtTime(t) : "");
+  const stay = (label, d, t) => [label, fmtGreg(d), fmtHijri(d), "الساعة " + fmtTime(t)];
   const sections = [
-    { title: "معلومات العقد", rows: [["رقم الحجز", String(c.id).slice(0, 8)], ["حالة الحجز", STATUS_AR[c.status] || c.status], ["تاريخ الحجز", when(created)]] },
-    { title: "بيانات الزائر", rows: [["الاسم", c.guest_name], ["الجنسية", c.nationality || "—"], ["الهوية", c.national_id || "—"], ["الجوال", c.phone]] },
-    { title: "تفاصيل الحجز", rows: [["الوحدة", "كنف " + c.unit], ["عدد الليالي", String(nightsOf(c))],
-      ["الدخول", when(c.checkin, c.checkin_time)], ["الخروج", when(c.checkout, c.checkout_time)],
-      ["المبلغ الإجمالي", money(c.total)], ["التأمين المسترد", money(c.security_deposit)],
-      ["العربون", money(c.deposit)], ["المدفوع", money(c.paid)], ["المتبقي", money(remaining)]] },
+    { title: "موعد الحجز", boxes: [stay("الدخول", c.checkin, c.checkin_time), stay("الخروج", c.checkout, c.checkout_time)],
+      rows: [["الوحدة", "كنف " + c.unit], ["عدد الليالي", String(nightsOf(c))]] },
+    { title: "بيانات الزائر", rows: [["الاسم", c.guest_name], ["الجوال", c.phone], ["الهوية", c.national_id || "—"], ["الجنسية", c.nationality || "—"]] },
+    { title: "المبالغ", rows: [["إجمالي الحجز", money(c.total)], ["العربون", money(c.deposit)], ["المدفوع", money(c.paid)], ["المتبقي", money(remaining)], ["التأمين المسترد", money(c.security_deposit)]] },
     { title: "الشروط والأحكام", list: lines(c.terms_ar || DEFAULT_TERMS_AR) },
     { title: "Terms and Conditions", rtl: false, list: lines(c.terms_en || DEFAULT_TERMS_EN) }
   ];
   const signed = c.signed_at ? "وُقّع بتاريخ " + new Date(c.signed_at).toLocaleString("ar-SA-u-ca-gregory-nu-latn") : "";
   if (isSigImage(c.signature)) sections.push({ title: "توقيع الزبون", image: c.signature, text: signed });
   else sections.push({ title: "توقيع الزبون", text: c.signature && !/^data:/i.test(c.signature) ? c.signature + " — " + signed : "لم يُوقّع بعد" });
-  const blob = await KnfPdf.build({ title: "عقد التسكين — منتجع كنف", subtitle: "Accommodation Contract — KNF Resort", logo: "icons/icon-512-v2.png", footer: "منتجع كنف", sections });
+  const blob = await KnfPdf.build({ title: "عقد التسكين — منتجع كنف", subtitle: "Accommodation Contract — KNF Resort", status: "حالة الحجز: " + (STATUS_AR[c.status] || c.status), logo: "icons/icon-512-v2.png", footer: "منتجع كنف", sections });
   await KnfPdf.save(blob, "عقد كنف " + c.unit + " - " + String(c.guest_name).replace(/[\\/:*?"<>|]/g, " ").trim() + " - " + c.checkin + ".pdf");
 }
 
@@ -910,29 +907,22 @@ function contractHtml(c) {
   const remaining = Math.max(0, (Number(c.total) || 0) - (Number(c.paid) || 0));
   const termsAr = String(c.terms_ar || DEFAULT_TERMS_AR).split("\n").filter((s) => s.trim());
   const termsEn = String(c.terms_en || DEFAULT_TERMS_EN).split("\n").filter((s) => s.trim());
-  const created = c.created_at ? toISODate(new Date(c.created_at)) : c.checkin;
+  const cell = (label, value, cls) => '<div class="' + (cls || "") + '"><span>' + label + "</span><b>" + value + "</b></div>";
+  const stay = (label, d, t, cls) => '<div class="stay ' + cls + '"><span>' + label + "</span><b>" + fmtGreg(d).replace("، ", "<br>") + "</b><small>" + fmtHijri(d) + "</small><strong>" + fmtTime(t) + "</strong></div>";
   return '<div class="contract"><div class="chead">' + logoHtml() +
-    "<h2>عقد التسكين — منتجع كنف</h2><div class='hint'>Accommodation Contract — KNF Resort</div></div>" +
-    "<h3>معلومات العقد</h3><div class='kv'>" +
-    "<div><span>رقم الحجز</span><b>" + esc(String(c.id).slice(0, 8)) + "</b></div>" +
-    "<div><span>تاريخ الحجز</span><b>" + fmtGreg(created) + "<br>" + fmtHijri(created) + "</b></div>" +
-    "<div><span>حالة الحجز</span><b>" + (STATUS_AR[c.status] || c.status) + "</b></div>" +
-    "<div><span>مصدر الحجز</span><b>" + esc(c.source || "—") + "</b></div></div>" +
-    "<h3>بيانات الزائر</h3><div class='kv'>" +
-    "<div><span>الاسم</span><b>" + esc(c.guest_name) + "</b></div>" +
-    "<div><span>الجنسية</span><b>" + esc(c.nationality || "—") + "</b></div>" +
-    "<div><span>الهوية</span><b>" + esc(c.national_id || "—") + "</b></div>" +
-    "<div><span>الجوال</span><b dir='ltr'>" + esc(c.phone) + "</b></div></div>" +
-    "<h3>تفاصيل الحجز</h3><div class='kv'>" +
-    "<div><span>الوحدة</span><b>كنف " + c.unit + "</b></div>" +
-    "<div><span>الدخول</span><b>" + fmtGreg(c.checkin) + "<br>" + fmtHijri(c.checkin) + "<br>الساعة " + fmtTime(c.checkin_time) + "</b></div>" +
-    "<div><span>الخروج</span><b>" + fmtGreg(c.checkout) + "<br>" + fmtHijri(c.checkout) + "<br>الساعة " + fmtTime(c.checkout_time) + "</b></div>" +
-    "<div><span>عدد الليالي</span><b>" + nightsOf(c) + "</b></div>" +
-    "<div><span>المبلغ الإجمالي</span><b>" + money(c.total) + "</b></div>" +
-    "<div><span>التأمين المسترد</span><b>" + money(c.security_deposit) + "</b></div>" +
-    "<div><span>العربون</span><b>" + money(c.deposit) + (Number(c.deposit) > 0 && Number(c.deposit) * 2 === Number(c.total) ? " (نصف المبلغ)" : "") + "</b></div>" +
-    "<div><span>المدفوع</span><b>" + money(c.paid) + "</b></div>" +
-    "<div><span>المتبقي</span><b>" + money(remaining) + "</b></div></div>" +
+    "<h2>عقد التسكين — منتجع كنف</h2><div class='hint'>Accommodation Contract — KNF Resort</div>" +
+    '<span class="pill ' + esc(c.status) + '">' + (STATUS_AR[c.status] || esc(c.status)) + "</span></div>" +
+    "<h3>موعد الحجز</h3><div class='ct'>" +
+    stay("الدخول", c.checkin, c.checkin_time, "in") + stay("الخروج", c.checkout, c.checkout_time, "out") +
+    cell("الوحدة", "كنف " + c.unit) + cell("عدد الليالي", nightsOf(c)) + "</div>" +
+    "<h3>بيانات الزائر</h3><div class='ct'>" +
+    cell("الاسم", esc(c.guest_name), "wide") +
+    cell("الجوال", "<bdi dir='ltr'>" + esc(c.phone) + "</bdi>") + cell("الهوية", esc(c.national_id || "—")) +
+    cell("الجنسية", esc(c.nationality || "—"), "wide") + "</div>" +
+    "<h3>المبالغ</h3><div class='ct'>" +
+    cell("إجمالي الحجز", money(c.total), "wide total") +
+    cell("المدفوع", money(c.paid)) + cell("المتبقي", money(remaining)) +
+    cell("العربون", money(c.deposit)) + cell("التأمين المسترد", money(c.security_deposit)) + "</div>" +
     "<h3>الشروط والأحكام</h3><ol>" + termsAr.map((t) => "<li>" + esc(t) + "</li>").join("") + "</ol>" +
     "<h3 class='en'>Terms and Conditions</h3><ol class='en'>" + termsEn.map((t) => "<li>" + esc(t) + "</li>").join("") + "</ol>" +
     (c.signature

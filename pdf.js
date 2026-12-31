@@ -55,12 +55,27 @@ const KnfPdf = (function () {
     if (logo) { g.drawImage(logo, W / 2 - 70, y, 140, 140); y += 160; }
     font(42, true); g.fillStyle = "#3b2a1e"; say(doc.title, W / 2, y + 36, true, "center"); y += 60;
     font(24); g.fillStyle = "#7d6a58"; say(doc.subtitle, W / 2, y + 20, false, "center"); y += 42;
+    if (doc.status) { font(24, true); g.fillStyle = "#6b4a2f"; say(doc.status, W / 2, y + 22, true, "center"); y += 44; }
     g.fillStyle = "#b98a52"; g.fillRect(M, y, W - 2 * M, 3); y += 22;
 
     for (const s of doc.sections) {
       const rtl = s.rtl !== false, edge = rtl ? W - M : M;
       need(130);
       font(29, true); g.fillStyle = "#6b4a2f"; say(s.title, edge, y + 32, rtl); y += 52;
+      if (s.boxes) { // مربعان متقابلان: الدخول والخروج
+        const bw = (W - 2 * M - 20) / 2, bh = 176;
+        need(bh + 10);
+        s.boxes.forEach((b, k) => {
+          const right = W - M - k * (bw + 20), mid = right - bw / 2;
+          g.fillStyle = "#faf5ea"; g.fillRect(right - bw, y, bw, bh);
+          g.fillStyle = "#6b4a2f"; g.fillRect(right - bw, y, bw, 44);
+          font(25, true); g.fillStyle = "#fff"; say(b[0], mid, y + 31, true, "center");
+          font(27, true); g.fillStyle = "#33241a"; say(b[1], mid, y + 82, true, "center");
+          font(22); g.fillStyle = "#7d6a58"; say(b[2], mid, y + 116, true, "center");
+          font(25, true); g.fillStyle = "#6b4a2f"; say(b[3], mid, y + 156, true, "center");
+        });
+        y += bh + 10;
+      }
       if (s.rows) {
         const cw = (W - 2 * M - 20) / 2;
         for (let i = 0; i < s.rows.length; i += 2) {
