@@ -547,7 +547,7 @@ function renderShell(contentHtml) {
     state.filter = "all"; state.search = ""; state.shown = 30; go(btn.dataset.tab);
   }));
   const nb = $('[data-act="new-booking"]');
-  if (nb) nb.addEventListener("click", () => openBookingForm(null));
+  if (nb) nb.addEventListener("click", () => openMessageForm());
 }
 
 function bookingCard(b, compact) {
@@ -662,13 +662,26 @@ function renderHome() {
 
 /* ---------- حجز من رسالة العميل ---------- */
 const FIELD_AR = { guest_name: "الاسم", phone: "الجوال", national_id: "الهوية", unit: "الوحدة", checkin: "تاريخ الدخول", nights: "عدد الليالي", total: "الإجمالي", paid: "المدفوع", security_deposit: "التأمين", nationality: "الجنسية", source: "المصدر", notes: "ملاحظات" };
+/* حجز جديد: من رسالة العميل أو يدوي، والتبديل بينهما من أعلى النافذة */
+function newBookingTabs(active) {
+  return '<div class="seg new-tabs">' + [["msg", "📋 من رسالة العميل"], ["manual", "✏️ حجز يدوي"]].map(([k, l]) =>
+    '<button type="button" data-new="' + k + '" class="' + (k === active ? "active" : "") + '">' + l + "</button>").join("") + "</div>";
+}
+function bindNewBookingTabs(modal) {
+  $$("[data-new]", modal).forEach((el) => el.addEventListener("click", () => {
+    if (el.classList.contains("active")) return;
+    if (modal._dirty && !confirm("ما حفظت اللي كتبته. تنتقل وتتركه؟")) return;
+    if (el.dataset.new === "manual") openBookingForm(null); else openMessageForm();
+  }));
+}
 function openMessageForm(text) {
-  const modal = openModal("حجز من رسالة العميل",
+  const modal = openModal("حجز جديد", newBookingTabs("msg") +
     '<p class="hint">الصق رسالة العميل كما هي. البرنامج يوزّع البيانات على الحجز، تراجعها أنت، وبعد الحفظ يفتح لك العقد جاهزًا للإرسال.</p>' +
     '<form id="msg-form"><textarea id="msg-text" style="min-height:210px" placeholder="الاسم: محمد العتيبي&#10;الجوال: 05xxxxxxxx&#10;رقم الهوية: 1xxxxxxxxx&#10;كنف 1&#10;تاريخ الدخول: 15/1&#10;الإجمالي: 1500">' + esc(text || "") + "</textarea>" +
     '<div class="btnrow"><button class="btn" type="submit">توزيع البيانات</button>' +
     '<button class="btn secondary" type="button" id="msg-paste">لصق</button>' +
     '<button class="btn ghost" type="button" id="msg-tpl">نسخ نموذج أرسله للعميل</button></div></form>');
+  bindNewBookingTabs(modal);
   const box = $("#msg-text", modal);
   $("#msg-paste", modal).addEventListener("click", async () => {
     try { box.value = await navigator.clipboard.readText(); modal._dirty = true; } catch (e) { box.focus(); toast("اضغط مطولًا داخل المربع واختر «لصق»."); }
@@ -823,6 +836,7 @@ function openBookingForm(existing, preset, msg) {
   const nights = existing ? nightsOf(b) : b.nights;
   const names = (l) => l.map((k) => FIELD_AR[k]).filter(Boolean).join("، ");
   const modal = openModal(existing ? "تعديل الحجز" : "حجز جديد",
+    (!existing && !msg && !Object.keys(preset).length ? newBookingTabs("manual") : "") +
     (msg ? '<div class="banner ok">✅ تعبّأ من الرسالة: ' + names(msg.found) + ". راجعها قبل الحفظ.</div>" +
       (msg.missing.length ? '<div class="banner">⚠️ ناقص، عبّه بنفسك: <b>' + names(msg.missing) + "</b></div>" : "") : "") +
     '<form id="bk-form">' +
@@ -848,6 +862,7 @@ function openBookingForm(existing, preset, msg) {
     existing ? () => openBookingDetail(b.id) : msg ? () => openMessageForm(msg.message) : null
   );
   if (msg) modal._dirty = true;
+  bindNewBookingTabs(modal);
   let unit = b.unit;
   $$("#f-unit button", modal).forEach((btn) => btn.addEventListener("click", () => {
     unit = Number(btn.dataset.u); modal._dirty = true;
