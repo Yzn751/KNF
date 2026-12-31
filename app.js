@@ -509,6 +509,7 @@ function whatsappLink(b, token) {
   const lines = [
     "يسعدنا استضافتكم دائمًا، يرجى قبول العقد لتأكيد الحجز، شكرًا لك.",
     "افتح الرابط ووقّع العقد مباشرة، وبمجرد توقيعك يصير حجزك مؤكدًا:",
+    "", // سطر فاضي قبل الرابط
     signLink(token)
   ];
   return "https://wa.me/" + normalizePhone(b.phone) + "?text=" + encodeURIComponent(lines.join("\n"));
