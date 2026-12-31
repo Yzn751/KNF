@@ -119,11 +119,6 @@ function normalizePhone(p) {
   if (/^5\d{8}$/.test(d)) d = "966" + d;
   return d;
 }
-function depositFor(total, rule) {
-  total = Number(total) || 0;
-  if (rule === "fixed1000") return Math.min(1000, total || 1000);
-  return Math.round(total / 2); // half أو eid
-}
 function isSigImage(s) { return /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(String(s || "")); }
 // بيانات العقد التي لا تتغير بعد التوقيع إلا بتوقيع جديد
 const CONTRACT_FIELDS = ["unit", "guest_name", "phone", "nationality", "national_id", "checkin", "checkout", "total", "deposit", "security_deposit"];
@@ -606,9 +601,9 @@ async function downloadContract(c) {
   const stay = (label, d, t) => [label, fmtGreg(d), fmtHijri(d), "الساعة " + fmtTime(t)];
   const sections = [
     { title: "موعد الحجز", boxes: [stay("الدخول", c.checkin, c.checkin_time), stay("الخروج", c.checkout, c.checkout_time)],
-      rows: [["الوحدة", "كنف " + c.unit], ["عدد الليالي", String(nightsOf(c))]] },
+      rows: [["الوحدة", "كنف " + c.unit]] },
     { title: "بيانات الزائر", rows: [["الاسم", c.guest_name], ["الجوال", c.phone], ["الهوية", c.national_id || "—"], ["الجنسية", c.nationality || "—"]] },
-    { title: "المبالغ", rows: [["إجمالي الحجز", money(c.total)], ["العربون", money(c.deposit)], ["المدفوع", money(c.paid)], ["المتبقي", money(remaining)], ["التأمين المسترد", money(c.security_deposit)]] },
+    { title: "المبالغ", rows: [["إجمالي الحجز", money(c.total)], ["المدفوع", money(c.paid)], ["المتبقي", money(remaining)], ["التأمين المسترد", money(c.security_deposit)]] },
     { title: "الشروط والأحكام", list: lines(c.terms_ar || DEFAULT_TERMS_AR) },
     { title: "Terms and Conditions", rtl: false, list: lines(c.terms_en || DEFAULT_TERMS_EN) }
   ];
@@ -623,8 +618,7 @@ async function downloadContract(c) {
 const FILTERS = {
   in: ["دخول اليوم", (b, d) => b.checkin === d],
   out: ["خروج الفجر", (b, d) => b.checkout === addDays(d, 1)],
-  sign: ["بانتظار التوقيع", (b, d) => b.status === "pending" && b.checkout > d],
-  deposit: ["بانتظار العربون", (b, d) => b.checkout > d && (Number(b.paid) || 0) < (Number(b.deposit) || 0)]
+  sign: ["بانتظار التوقيع", (b, d) => b.status === "pending" && b.checkout > d]
 };
 function renderHome() {
   const today = opDay();
@@ -642,13 +636,13 @@ function renderHome() {
   };
   const stat = (k, icon) => {
     const n = active.filter((b) => FILTERS[k][1](b, today)).length;
-    return '<button class="stat' + (n && (k === "sign" || k === "deposit") ? " attention" : "") + '" data-stat="' + k + '"><b>' + n + "</b><span>" + icon + " " + FILTERS[k][0] + "</span></button>";
+    return '<button class="stat' + (n && k === "sign" ? " attention" : "") + '" data-stat="' + k + '"><b>' + n + "</b><span>" + icon + " " + FILTERS[k][0] + "</span></button>";
   };
   renderShell(
     '<div class="home-actions"><button class="btn" id="qa-msg">📋 حجز من رسالة العميل</button>' +
     '<button class="btn secondary" id="qa-new">+ حجز يدوي</button></div>' +
     '<h2 class="sec">الوضع الآن</h2><div class="tiles">' + UNITS.map(unitCard).join("") + "</div>" +
-    '<h2 class="sec">اليوم والمتابعة</h2><div class="grid cols4">' + stat("in", "🔑") + stat("out", "🌙") + stat("sign", "✍️") + stat("deposit", "💰") + "</div>" +
+    '<h2 class="sec">اليوم والمتابعة</h2><div class="grid cols3">' + stat("in", "🔑") + stat("out", "🌙") + stat("sign", "✍️") + "</div>" +
     '<div class="card"><h2>الحجوزات القادمة</h2>' +
     (upcoming.length ? upcoming.map((b) => bookingCard(b, true)).join("") + '<div class="btnrow"><button class="btn ghost" id="qa-all">عرض كل الحجوزات</button></div>' :
       '<div class="empty">لا حجوزات قادمة بعد.<br>اضغط «حجز من رسالة العميل» للبدء.</div>') +
@@ -667,7 +661,7 @@ function renderHome() {
 }
 
 /* ---------- حجز من رسالة العميل ---------- */
-const FIELD_AR = { guest_name: "الاسم", phone: "الجوال", national_id: "الهوية", unit: "الوحدة", checkin: "تاريخ الدخول", nights: "عدد الليالي", total: "الإجمالي", deposit: "العربون", paid: "المدفوع", security_deposit: "التأمين", nationality: "الجنسية", source: "المصدر", notes: "ملاحظات" };
+const FIELD_AR = { guest_name: "الاسم", phone: "الجوال", national_id: "الهوية", unit: "الوحدة", checkin: "تاريخ الدخول", nights: "عدد الليالي", total: "الإجمالي", paid: "المدفوع", security_deposit: "التأمين", nationality: "الجنسية", source: "المصدر", notes: "ملاحظات" };
 function openMessageForm(text) {
   const modal = openModal("حجز من رسالة العميل",
     '<p class="hint">الصق رسالة العميل كما هي. البرنامج يوزّع البيانات على الحجز، تراجعها أنت، وبعد الحفظ يفتح لك العقد جاهزًا للإرسال.</p>' +
@@ -686,6 +680,9 @@ function openMessageForm(text) {
   $("#msg-form", modal).addEventListener("submit", (e) => {
     e.preventDefault();
     const r = KnfParse.parse(box.value, todayISO());
+    // ما فيه خانة عربون: العربون المكتوب في الرسالة مبلغ مدفوع
+    if (r.deposit && r.paid === undefined) r.paid = r.deposit;
+    delete r.deposit;
     const found = Object.keys(r);
     if (!found.length) { toast("ما لقيت بيانات في الرسالة. تأكد أنك لصقتها كاملة."); return; }
     if (r.source && !SOURCES.includes(r.source)) delete r.source;
@@ -820,7 +817,7 @@ function openBookingForm(existing, preset, msg) {
   const b = existing || Object.assign({
     id: uid(), unit: 1, guest_name: "", phone: "", nationality: "سعودي",
     national_id: "", source: "واتساب", checkin: todayISO(), nights: 1,
-    total: "", deposit_rule: "half", is_eid: false, deposit: "", paid: "",
+    total: "", deposit_rule: "half", is_eid: false, deposit: 0, paid: "",
     security_deposit: state.settings.default_security, status: "pending", notes: ""
   }, preset);
   const nights = existing ? nightsOf(b) : b.nights;
@@ -843,8 +840,7 @@ function openBookingForm(existing, preset, msg) {
     '<p class="hint" id="f-checkout-hint"></p></div></div>' +
     '<div class="grid cols2"><div><label class="f">إجمالي الحجز (ريال) *</label><input type="number" id="f-total" min="0" step="any" required value="' + esc(b.total) + '"></div>' +
     '<div><label class="f">التأمين المسترد (ريال)</label><input type="number" id="f-security" min="0" step="any" value="' + esc(b.security_deposit) + '"></div></div>' +
-    '<div class="grid cols2"><div><label class="f">العربون (ريال)</label><input type="number" id="f-deposit" min="0" step="any" placeholder="فاضي = نصف المبلغ" value="' + esc(b.deposit) + '"></div>' +
-    '<div><label class="f">المدفوع فعليًا (ريال)</label><input type="number" id="f-paid" min="0" step="any" value="' + esc(b.paid) + '"></div></div>' +
+    '<div><label class="f">المدفوع فعليًا (ريال)</label><input type="number" id="f-paid" min="0" step="any" value="' + esc(b.paid) + '"></div>' +
     '<p class="hint" id="f-remaining"></p>' +
     '<label class="f">ملاحظات داخلية (لا تظهر للزبون)</label><textarea id="f-notes" style="min-height:60px">' + esc(b.notes || "") + "</textarea>" +
     '<div class="btnrow"><button class="btn" type="submit">' + (existing ? "حفظ التعديل" : "إنشاء الحجز") + "</button>" +
@@ -857,13 +853,9 @@ function openBookingForm(existing, preset, msg) {
     unit = Number(btn.dataset.u); modal._dirty = true;
     $$("#f-unit button", modal).forEach((x) => x.classList.toggle("active", x === btn));
   }));
-  // حجز جديد: المدفوع إذا كان أقل من الإجمالي هو العربون، إلا إذا كُتب العربون صراحة
-  let ownDeposit = !!existing || (b.deposit !== "" && b.deposit !== undefined);
-  $("#f-deposit", modal).addEventListener("input", (e) => { ownDeposit = e.target.value.trim() !== ""; });
   const recalc = () => {
     const total = Number($("#f-total").value) || 0;
     const paid = Number($("#f-paid").value) || 0;
-    if (!ownDeposit) $("#f-deposit").value = paid > 0 && paid < total ? paid : "";
     $("#f-remaining").textContent = total ? "المتبقي بعد المدفوع: " + money(Math.max(0, total - paid)) : "";
     const ci = $("#f-checkin").value;
     const n = Math.max(1, Number($("#f-nights").value) || 1);
@@ -907,7 +899,7 @@ function openBookingForm(existing, preset, msg) {
       security_deposit: Number($("#f-security").value) || 0,
       deposit_rule: rule,
       is_eid: rule === "eid",
-      deposit: $("#f-deposit").value.trim() === "" ? depositFor($("#f-total").value, "half") : Number($("#f-deposit").value) || 0,
+      deposit: Number(b.deposit) || 0, // غير معروض؛ يبقى كما هو في الحجوزات القديمة
       paid: Number($("#f-paid").value) || 0,
       notes: $("#f-notes").value.trim()
     });
@@ -949,7 +941,7 @@ function contractHtml(c) {
     '<span class="pill ' + esc(c.status) + '">' + (STATUS_AR[c.status] || esc(c.status)) + "</span></div>" +
     "<h3>موعد الحجز</h3><div class='ct'>" +
     stay("الدخول", c.checkin, c.checkin_time, "in") + stay("الخروج", c.checkout, c.checkout_time, "out") +
-    cell("الوحدة", "كنف " + c.unit) + cell("عدد الليالي", nightsOf(c)) + "</div>" +
+    cell("الوحدة", "كنف " + c.unit, "wide") + "</div>" +
     "<h3>بيانات الزائر</h3><div class='ct'>" +
     cell("الاسم", esc(c.guest_name), "wide") +
     cell("الجوال", "<bdi dir='ltr'>" + esc(c.phone) + "</bdi>") + cell("الهوية", esc(c.national_id || "—")) +
@@ -957,7 +949,7 @@ function contractHtml(c) {
     "<h3>المبالغ</h3><div class='ct'>" +
     cell("إجمالي الحجز", money(c.total), "wide total") +
     cell("المدفوع", money(c.paid)) + cell("المتبقي", money(remaining)) +
-    cell("العربون", money(c.deposit)) + cell("التأمين المسترد", money(c.security_deposit)) + "</div>" +
+    cell("التأمين المسترد", money(c.security_deposit), "wide") + "</div>" +
     "<h3>الشروط والأحكام</h3><ol>" + termsAr.map((t) => "<li>" + esc(t) + "</li>").join("") + "</ol>" +
     "<h3 class='en'>Terms and Conditions</h3><ol class='en'>" + termsEn.map((t) => "<li>" + esc(t) + "</li>").join("") + "</ol>" +
     (c.signature
@@ -1193,14 +1185,14 @@ function renderMore() {
 
     (!isOwner() ? "" : '<div class="card"><h2>استيراد الحجوزات (CSV)</h2>' +
     '<p class="hint">صدّر حجوزاتك من نظامك الحالي بصيغة CSV ثم ارفع الملف هنا. الأعمدة المتوقعة: ' +
-    'الاسم، الجوال، الوحدة، تاريخ الدخول، الليالي أو تاريخ الخروج، الإجمالي، العربون، المدفوع، المصدر، الهوية، الجنسية. ' +
+    'الاسم، الجوال، الوحدة، تاريخ الدخول، الليالي أو تاريخ الخروج، الإجمالي، المدفوع، المصدر، الهوية، الجنسية. ' +
     'بنعاين النتيجة أولًا ونرفض المتعارض والمكرر قبل الحفظ.</p>' +
     '<input type="file" id="csv-file" accept=".csv,text/csv">' +
     '<div id="csv-preview"></div></div>') +
 
-    (!canEdit() ? "" : '<div class="card"><h2>سياسة العربون والتوقيت</h2>' +
+    (!canEdit() ? "" : '<div class="card"><h2>التوقيت والتأمين</h2>' +
     '<p class="hint">الدخول الساعة ' + fmtTime(state.settings.checkin_time) + " والخروج " + fmtTime(state.settings.checkout_time) +
-    " فجر اليوم التالي، ولا يوجد مبيت. العربون نصف المبلغ أو 1000 ريال، وفي العيد نصف المبلغ. " +
+    " فجر اليوم التالي، ولا يوجد مبيت. " +
     "التأمين المسترد الافتراضي " + money(state.settings.default_security) + " وقابل للتعديل لكل حجز.</p></div>" +
 
     '<div class="card"><h2>كيف يوقّع الزبون؟</h2>' +
@@ -1278,7 +1270,7 @@ function mapCsvRow(headers, cells) {
          "قوقل ماب": "زار الموقع", "الموقع الإلكتروني": "زار الموقع", "اتصال هاتفي": "اتصال" }[sourceRaw] || "أخرى"),
     checkin, checkout, total,
     deposit_rule: "half", is_eid: false,
-    deposit: num(get(["العربون", "deposit"])) || depositFor(total, "half"),
+    deposit: 0,
     paid: num(get(["المدفوع", "paid"])),
     security_deposit: state.settings.default_security,
     status: /ملغ/.test(get(["الحالة", "status"])) ? "cancelled" :
