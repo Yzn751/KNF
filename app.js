@@ -1041,13 +1041,17 @@ function mapCsvRow(headers, cells) {
     phone: get(["الجوال", "phone", "mobile", "الهاتف"]),
     nationality: get(["الجنسية", "nationality"]) || "سعودي",
     national_id: get(["الهوية", "national", "id number"]),
-    source: SOURCES.includes(sourceRaw) ? sourceRaw : "أخرى",
+    source: SOURCES.includes(sourceRaw) ? sourceRaw :
+      ({ "الاستقبال": "مباشر", "قريب أو صديق": "من طرف زبون", "عميل سابق": "زبون سابق",
+         "قوقل ماب": "زار الموقع", "الموقع الإلكتروني": "زار الموقع", "اتصال هاتفي": "اتصال" }[sourceRaw] || "أخرى"),
     checkin, checkout, total,
     deposit_rule: "half", is_eid: false,
     deposit: num(get(["العربون", "deposit"])) || depositFor(total, "half"),
     paid: num(get(["المدفوع", "paid"])),
     security_deposit: state.settings.default_security,
-    status: "pending", notes: "مستورد من ملف CSV",
+    status: /ملغ/.test(get(["الحالة", "status"])) ? "cancelled" :
+      (/مؤكد|مغادرة|confirmed/.test(get(["الحالة", "status"])) ? "confirmed" : "pending"),
+    notes: get(["ملاحظات", "notes"]) || "مستورد من ملف CSV",
     created_at: new Date().toISOString()
   };
 }
@@ -1079,9 +1083,9 @@ async function handleCsvFile(e) {
     const dup = pool.some((b) => b.status !== "cancelled" && b.unit === c.unit &&
       b.checkin === c.checkin && normalizePhone(b.phone) === normalizePhone(c.phone));
     if (dup) { rejected.push({ c, why: "مكرر" }); continue; }
-    const conflict = pool.some((b) => b.status !== "cancelled" && b.unit === c.unit &&
+    const conflict = c.status !== "cancelled" && (pool.some((b) => b.status !== "cancelled" && b.unit === c.unit &&
       rangesOverlap(c.checkin, c.checkout, b.checkin, b.checkout)) ||
-      state.blocks.some((bl) => bl.unit === c.unit && rangesOverlap(c.checkin, c.checkout, bl.from_date, bl.to_date));
+      state.blocks.some((bl) => bl.unit === c.unit && rangesOverlap(c.checkin, c.checkout, bl.from_date, bl.to_date)));
     if (conflict) { rejected.push({ c, why: "تعارض تواريخ" }); continue; }
     accepted.push(c); pool.push(c);
   }
