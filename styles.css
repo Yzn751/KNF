@@ -183,3 +183,4 @@ button.stat.attention{background:var(--warn-bg);border-color:#e5cf9e}
 .ct .stay strong{display:block;color:var(--brown);margin-top:4px}
 .contract .chead .pill{margin-top:8px}
 @media(max-width:640px){.contract{padding:18px 13px}}
+.wa-pick{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 12px}

@@ -96,6 +96,7 @@ async function busy(btn, fn) {
 }
 const GREG = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 const MONTH_FMT = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { month: "long", year: "numeric" });
+const MONTH_NAME = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { month: "long" });
 let HIJRI_FMT = null;
 try { HIJRI_FMT = new Intl.DateTimeFormat("ar-SA-u-ca-islamic-umalqura-nu-latn", { day: "numeric", month: "long", year: "numeric" }); } catch (e) {}
 function fmtGreg(iso) { return iso ? GREG.format(parseDate(iso)) : "—"; }
@@ -475,6 +476,40 @@ function dayStatus(unit, iso) {
 function signLink(token) {
   return location.origin + location.pathname + "?sign=" + token;
 }
+/* واتساب أو واتساب بزنس: اختيار محفوظ على هذا الجهاز */
+const LS_WA = "knf-wa-app";
+const waBiz = () => localStorage.getItem(LS_WA) === "business";
+const waLabel = () => (waBiz() ? "إرسال العقد واتساب بزنس" : "إرسال العقد واتساب");
+function waSwitch() {
+  return '<div class="wa-pick"><span class="hint">الإرسال من:</span><span class="seg">' +
+    [["normal", "واتساب"], ["business", "واتساب بزنس"]].map(([v, l]) =>
+      '<button type="button" data-wa-app="' + v + '" class="' + ((v === "business") === waBiz() ? "active" : "") + '">' + l + "</button>").join("") + "</span></div>";
+}
+function bindWaSwitch(root) {
+  $$("[data-wa-app]", root).forEach((el) => el.addEventListener("click", () => {
+    localStorage.setItem(LS_WA, el.dataset.waApp);
+    $$("[data-wa-app]").forEach((x) => x.classList.toggle("active", x.dataset.waApp === el.dataset.waApp));
+    $$("#d-wa,[data-wa-booking]").forEach((x) => { x.textContent = waLabel(); });
+  }));
+}
+function devicePlatform() {
+  if (/android/i.test(navigator.userAgent)) return "android";
+  if (/iphone|ipad|ipod/i.test(navigator.userAgent) || (/macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) return "ios";
+  return "desktop";
+}
+// رابط wa.me يفتح التطبيق الافتراضي، فنفتح تطبيق بزنس بالاسم على الجوال
+function businessLink(url, platform) {
+  const u = new URL(url), q = "send?phone=" + u.pathname.slice(1) + "&text=" + encodeURIComponent(u.searchParams.get("text") || "");
+  if (platform === "android") return "intent://" + q + "#Intent;scheme=whatsapp;package=com.whatsapp.w4b;S.browser_fallback_url=" + encodeURIComponent(url) + ";end";
+  if (platform === "ios") return "whatsapp-smb://" + q;
+  return url;
+}
+function openWhatsApp(url) {
+  const platform = devicePlatform();
+  if (!waBiz() || platform === "desktop") { openUrl(url); return; }
+  location.href = businessLink(url, platform);
+  setTimeout(() => { if (!document.hidden && document.hasFocus()) toast("إذا ما انفتح واتساب بزنس، تأكد أنه مثبت أو اختر «واتساب»."); }, 3000);
+}
 function whatsappLink(b, token) {
   const lines = [
     "يسعدنا استضافتكم دائمًا، يرجى قبول العقد لتأكيد الحجز، شكرًا لك.",
@@ -529,7 +564,7 @@ function bookingCard(b, compact) {
     (compact ? "" : "<br>الإجمالي: " + money(b.total) + " · المدفوع: " + money(b.paid) + " · المتبقي: " + money(remaining)) +
     '</div></div><span class="pill ' + b.status + '">' + STATUS_AR[b.status] + "</span></div>" +
     '<div class="btnrow"><button class="btn small secondary" data-open-booking="' + b.id + '">التفاصيل والعقد</button>' +
-    (b.status !== "cancelled" ? '<button class="btn small wa" data-wa-booking="' + b.id + '">إرسال العقد واتساب</button>' : "") +
+    (b.status !== "cancelled" ? '<button class="btn small wa" data-wa-booking="' + b.id + '">' + waLabel() + "</button>" : "") +
     "</div></article>";
 }
 function bindBookingCards(root) {
@@ -560,7 +595,7 @@ async function sendWhatsApp(id) {
   if (!b) return;
   try {
     const token = await ensureToken(b);
-    if (token) openUrl(whatsappLink(b, token));
+    if (token) openWhatsApp(whatsappLink(b, token));
   } catch (e) { toast(e.message); }
 }
 
@@ -681,8 +716,8 @@ function renderCalendar() {
     if ((startOffset + d) % 7 === 0 && d < daysInMonth) cells += "</tr><tr>";
   }
   renderShell(
-    '<div class="card"><div class="cal-head"><button class="btn small ghost" id="cal-prev">الشهر الماضي</button>' +
-    "<b>" + monthName + '</b><button class="btn small ghost" id="cal-next">الشهر الجاي</button></div>' +
+    '<div class="card"><div class="cal-head"><button class="btn small ghost" id="cal-prev">→ ' + MONTH_NAME.format(new Date(year, month - 1, 1)) + "</button>" +
+    "<b>" + monthName + '</b><button class="btn small ghost" id="cal-next">' + MONTH_NAME.format(new Date(year, month + 1, 1)) + " ←</button></div>" +
     '<div style="text-align:center;margin-bottom:10px"><span class="seg">' +
     UNITS.map((u) => '<button data-unit="' + u + '" class="' + (state.calUnit === u ? "active" : "") + '">كنف ' + u + "</button>").join("") +
     "</span></div>" +
@@ -949,10 +984,11 @@ async function openBookingDetail(id) {
     '<p style="margin:10px 0"><span class="pill ' + b.status + '">' + STATUS_AR[b.status] + "</span></p>" +
     (b.notes ? '<p class="hint">ملاحظات داخلية: ' + esc(b.notes) + "</p>" : "") +
     '<div class="actions">' +
-    (b.status !== "cancelled" ? '<button class="btn wa" id="d-wa">إرسال العقد واتساب</button>' : "") +
+    (b.status !== "cancelled" ? '<button class="btn wa" id="d-wa">' + waLabel() + "</button>" : "") +
     '<button class="btn" id="d-pdf">تحميل العقد PDF</button>' +
     '<button class="btn secondary" id="d-edit">تعديل الحجز</button>' +
     (b.status === "pending" ? '<button class="btn secondary" id="d-sign-owner">توقيع على جهازي</button>' : "") + "</div>" +
+    (b.status !== "cancelled" ? waSwitch() : "") +
     '<details class="card more"><summary>رابط العقد وخيارات أكثر</summary>' +
     (token ? '<p><code style="word-break:break-all">' + esc(signLink(token)) + "</code></p>" : '<p class="hint">يظهر الرابط هنا بعد أول إرسال للعقد.</p>') +
     '<div class="btnrow">' +
@@ -972,6 +1008,7 @@ async function openBookingDetail(id) {
     try { await downloadContract(contractView(b, state.settings)); } catch (err) { toast("تعذّر تجهيز الملف، أعد المحاولة."); }
   }));
   on("#d-wa", () => sendWhatsApp(b.id));
+  bindWaSwitch(modal);
   on("#d-copy", async () => {
     try { await navigator.clipboard.writeText(signLink(token)); toast("نُسخ رابط العقد."); }
     catch (e) { toast("تعذّر النسخ، انسخه يدويًا من الأعلى."); }
@@ -1134,6 +1171,8 @@ function renderMore() {
   renderShell(
     (state.user ? '<div class="card"><h2>حسابي</h2><p class="hint">' + esc(state.user.email || "") + "<br>الصلاحية: <b>" + ROLE_AR[state.role] +
       '</b></p><div class="btnrow"><button class="btn danger small" id="m-logout">تسجيل الخروج</button></div></div>' : "") +
+    (canEdit() ? '<div class="card"><h2>إرسال العقود</h2>' + waSwitch() +
+      '<p class="hint">الاختيار لهذا الجهاز فقط. على الكمبيوتر ينفتح واتساب بالحساب المربوط عندك.</p></div>' : "") +
     (isOwner() ? '<div class="card"><h2>إغلاق أيام للصيانة</h2>' +
     '<p class="hint">أغلق أيامًا لكنف 1 أو كنف 2 فتظهر «مغلق» في التقويم ويُمنع الحجز فيها.</p>' +
     '<div class="btnrow"><button class="btn secondary" id="more-block">إدارة الإغلاق</button></div></div>' : "") +
@@ -1168,6 +1207,7 @@ function renderMore() {
     '<p class="hint">من تفاصيل أي حجز اضغط «إرسال العقد واتساب»، وبيروح رابط عقد خاص بهذا الحجز داخل الرسالة الأولى. ' +
     "الزبون يفتحه فيشوف عقده وحده ويوقّع بإصبعه بدون أي رقم أو رمز، وبمجرد توقيعه يصير الحجز مؤكدًا عندك تلقائيًا.</p></div>")
   );
+  bindWaSwitch(document);
   const lo = $("#m-logout");
   if (lo) lo.addEventListener("click", logout);
   const ib = $("#install-btn");
