@@ -8,6 +8,6 @@
 // إذا تركتهما فارغين يعمل التطبيق في «الوضع التجريبي المحلي»
 // (بيانات على هذا الجهاز فقط) للتجربة قبل الربط.
 window.KNF_CONFIG = {
-  supabaseUrl: "",
-  supabaseAnonKey: ""
+  supabaseUrl: "https://dvdyulaijyvfhrdixpjz.supabase.co",
+  supabaseAnonKey: "sb_publishable_U4svpSXHvpx_J334ozuqzA_hZk9yE3V"
 };
