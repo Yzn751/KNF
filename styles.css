@@ -28,7 +28,7 @@ input,select,textarea{font:inherit}
   align-items:center;justify-content:center;background:radial-gradient(circle at 35% 30%,#fffaf1,var(--cream2));
   border:1.5px solid var(--gold);color:var(--brown2);line-height:1;
 }
-.logo .ar{font-size:20px;font-weight:800;letter-spacing:0}
+.logo{overflow:hidden}.logo img{width:100%;height:100%;object-fit:cover;display:block}
 .logo .en{font-size:8px;letter-spacing:3px;color:var(--gold);font-weight:700;margin-top:2px}
 .brand h1{font-size:19px;margin:0}
 .brand small{color:var(--muted)}

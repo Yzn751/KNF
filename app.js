@@ -378,24 +378,9 @@ function signLink(token) {
 }
 function whatsappLink(b, token) {
   const lines = [
-    "السلام عليكم ورحمة الله وبركاته،",
-    "حياك الله " + b.guest_name + " في منتجع كنف 🌿",
-    "",
-    "عقد التسكين — كنف " + b.unit,
-    "الدخول: " + fmtGreg(b.checkin) + " الساعة " + fmtTime(state.settings.checkin_time),
-    "الخروج: " + fmtGreg(b.checkout) + " الساعة " + fmtTime(state.settings.checkout_time),
-    "عدد الليالي: " + nightsOf(b),
-    "الإجمالي: " + money(b.total),
-    "التأمين المسترد: " + money(b.security_deposit),
-    "العربون: " + money(b.deposit) + " — " + (RULE_AR[b.deposit_rule] || ""),
-    "المدفوع: " + money(b.paid),
-    "المتبقي: " + money(Math.max(0, (Number(b.total) || 0) - (Number(b.paid) || 0))),
-    "",
     "يسعدنا استضافتكم دائمًا، يرجى قبول العقد لتأكيد الحجز، شكرًا لك.",
     "افتح الرابط ووقّع العقد مباشرة، وبمجرد توقيعك يصير حجزك مؤكدًا:",
-    signLink(token),
-    "",
-    "أهلًا وسهلًا بك في كنف."
+    signLink(token)
   ];
   return "https://wa.me/" + normalizePhone(b.phone) + "?text=" + encodeURIComponent(lines.join("\n"));
 }
@@ -410,7 +395,7 @@ const TABS = [
 ];
 
 function logoHtml() {
-  return '<div class="logo" aria-hidden="true"><span class="ar">كنف</span><span class="en">KNF</span></div>';
+  return '<div class="logo" aria-hidden="true"><img src="icons/icon-512-v2.png" alt=""></div>';
 }
 function demoBanner() {
   if (SUPA_ON) return "";
@@ -708,17 +693,15 @@ function openBookingForm(existing, preset) {
         saveToken(saved.id || rec.id, token);
         state.bookings.push(Object.assign({}, rec, saved, { _exists: true }));
         delete state.bookings[state.bookings.length - 1]._tokenHash;
-        toast("تم إنشاء الحجز. رابط العقد جاهز للإرسال بالواتساب.");
-        closeModal(); render();
-        openBookingDetail(saved.id || rec.id);
+        toast("تم إنشاء الحجز. افتحه واضغط «إرسال العقد واتساب» متى ما جاهز.");
+        closeModal(); state.tab = "bookings"; render();
       } else {
         rec._exists = true;
         const saved = await Store.saveBooking(rec);
         const i = state.bookings.findIndex((x) => x.id === rec.id);
         state.bookings[i] = Object.assign({}, rec, saved, { _exists: true });
         toast("تم حفظ التعديل.");
-        closeModal(); render();
-        openBookingDetail(rec.id);
+        closeModal(); state.tab = "bookings"; render();
       }
     } catch (err) { toast(err.message); }
   });
