@@ -825,9 +825,13 @@ function openBookingForm(existing, preset, msg) {
     unit = Number(btn.dataset.u); modal._dirty = true;
     $$("#f-unit button", modal).forEach((x) => x.classList.toggle("active", x === btn));
   }));
+  // حجز جديد: المدفوع إذا كان أقل من الإجمالي هو العربون، إلا إذا كُتب العربون صراحة
+  let ownDeposit = !!existing || (b.deposit !== "" && b.deposit !== undefined);
+  $("#f-deposit", modal).addEventListener("input", (e) => { ownDeposit = e.target.value.trim() !== ""; });
   const recalc = () => {
     const total = Number($("#f-total").value) || 0;
     const paid = Number($("#f-paid").value) || 0;
+    if (!ownDeposit) $("#f-deposit").value = paid > 0 && paid < total ? paid : "";
     $("#f-remaining").textContent = total ? "المتبقي بعد المدفوع: " + money(Math.max(0, total - paid)) : "";
     const ci = $("#f-checkin").value;
     const n = Math.max(1, Number($("#f-nights").value) || 1);
