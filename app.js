@@ -470,7 +470,7 @@ function renderHome() {
   const tomorrow = addDays(today, 1);
   const active = state.bookings.filter((b) => b.status !== "cancelled");
   const checkinsToday = active.filter((b) => b.checkin === today);
-  const checkoutsDawn = active.filter((b) => b.checkout === today || b.checkout === tomorrow);
+  const checkoutsDawn = active.filter((b) => b.checkout === tomorrow);
   const awaitingSign = active.filter((b) => b.status === "pending" && b.checkout >= today);
   const awaitingDeposit = active.filter((b) => b.checkout >= today && (Number(b.paid) || 0) < (Number(b.deposit) || 0));
   const upcoming = active.filter((b) => b.checkout >= today)
