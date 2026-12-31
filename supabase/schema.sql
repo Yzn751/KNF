@@ -113,87 +113,16 @@ create index if not exists bookings_token_hash_idx on public.bookings (token_has
 create index if not exists bookings_checkin_idx on public.bookings (checkin);
 
 -- ---------- الحماية RLS ----------
--- المالك المسجل دخوله فقط يصل للجداول مباشرة.
+-- المالك المسجل في جدول owners فقط يصل للجداول مباشرة (security.sql).
 -- الزبون (anon) لا يصل لأي جدول؛ يصل فقط لدالتي العقد بالرمز السري.
 alter table public.bookings enable row level security;
 alter table public.blocks enable row level security;
 alter table public.settings enable row level security;
-
-drop policy if exists owner_all_bookings on public.bookings;
-create policy owner_all_bookings on public.bookings
-  for all to authenticated using (true) with check (true);
-
-drop policy if exists owner_all_blocks on public.blocks;
-create policy owner_all_blocks on public.blocks
-  for all to authenticated using (true) with check (true);
-
-drop policy if exists owner_all_settings on public.settings;
-create policy owner_all_settings on public.settings
-  for all to authenticated using (true) with check (true);
 
 -- تأكيد: لا صلاحيات مباشرة للزوار على الجداول
 revoke all on public.bookings from anon;
 revoke all on public.blocks from anon;
 revoke all on public.settings from anon;
 
--- ---------- دوال عقد الزبون (الرمز يُخزَّن مجزّأ SHA-256 فقط) ----------
-create or replace function public.contract_json(b public.bookings)
-returns jsonb language sql stable as $$
-  select jsonb_build_object(
-    'id', b.id, 'unit', b.unit, 'guest_name', b.guest_name, 'phone', b.phone,
-    'nationality', b.nationality, 'national_id', b.national_id, 'source', b.source,
-    'checkin', b.checkin, 'checkout', b.checkout, 'total', b.total,
-    'deposit', b.deposit, 'deposit_rule', b.deposit_rule, 'paid', b.paid,
-    'security_deposit', b.security_deposit, 'status', b.status,
-    'signature', b.signature, 'signed_at', b.signed_at, 'sign_method', b.sign_method,
-    'created_at', b.created_at,
-    'terms_ar', s.terms_ar, 'terms_en', s.terms_en,
-    'checkin_time', to_char(s.checkin_time, 'HH24:MI'),
-    'checkout_time', to_char(s.checkout_time, 'HH24:MI')
-  )
-  from public.settings s where s.id = 1;
-$$;
-
-create or replace function public.get_contract(p_token text)
-returns jsonb
-language plpgsql security definer set search_path = public as $$
-declare
-  b public.bookings;
-begin
-  if p_token is null or length(p_token) < 32 then return null; end if;
-  select * into b from public.bookings
-   where token_hash = encode(digest(p_token, 'sha256'), 'hex')
-     and status <> 'cancelled'
-   limit 1;
-  if not found then return null; end if;
-  return public.contract_json(b);
-end $$;
-
-create or replace function public.sign_contract(p_token text, p_signature text)
-returns jsonb
-language plpgsql security definer set search_path = public as $$
-declare
-  b public.bookings;
-begin
-  if p_token is null or length(p_token) < 32 then return null; end if;
-  if p_signature is null or length(p_signature) < 20 or length(p_signature) > 2000000 then
-    raise exception 'توقيع غير صالح';
-  end if;
-  update public.bookings
-     set signature = p_signature,
-         signed_at = now(),
-         sign_method = 'link',
-         status = 'confirmed'
-   where token_hash = encode(digest(p_token, 'sha256'), 'hex')
-     and status <> 'cancelled'
-  returning * into b;
-  if not found then return null; end if;
-  return public.contract_json(b);
-end $$;
-
-revoke all on function public.get_contract(text) from public;
-revoke all on function public.sign_contract(text, text) from public;
-grant execute on function public.get_contract(text) to anon, authenticated;
-grant execute on function public.sign_contract(text, text) to anon, authenticated;
--- contract_json داخلية فقط
-revoke all on function public.contract_json(public.bookings) from public, anon, authenticated;
+-- بعد إنشاء مستخدم المالك شغّل security.sql: فيه صلاحيات المالك ودوال عقد الزبون.
+-- قبل تشغيله تبقى الجداول مغلقة على الجميع.

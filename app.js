@@ -115,7 +115,19 @@ function depositFor(total, rule) {
   if (rule === "fixed1000") return Math.min(1000, total || 1000);
   return Math.round(total / 2); // half أو eid
 }
-const RULE_AR = { half: "نصف المبلغ", fixed1000: "1000 ريال", eid: "نصف المبلغ (عيد)" };
+function isSigImage(s) { return /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(String(s || "")); }
+// بيانات العقد التي لا تتغير بعد التوقيع إلا بتوقيع جديد
+const CONTRACT_FIELDS = ["unit", "guest_name", "phone", "nationality", "national_id", "checkin", "checkout", "total", "deposit", "security_deposit"];
+const EDIT_FIELDS = CONTRACT_FIELDS.concat(["source", "paid", "notes"]);
+const NUM_FIELDS = ["unit", "total", "deposit", "security_deposit", "paid"];
+function sameField(k, x, y) {
+  return NUM_FIELDS.includes(k) ? (Number(x) || 0) === (Number(y) || 0) : String(x == null ? "" : x) === String(y == null ? "" : y);
+}
+function staleError() {
+  const e = new Error("تغيّر هذا الحجز أو وقّعه الزبون قبل حفظك. تحدّثت البيانات، راجعها وأعد المحاولة.");
+  e.stale = true;
+  return e;
+}
 
 /* ---------- حالة التطبيق ---------- */
 const CFG = window.KNF_CONFIG || {};
@@ -164,6 +176,14 @@ const LocalStore = {
     if (i >= 0) d.bookings[i] = b; else d.bookings.push(b);
     this.write(d); return b;
   },
+  async patchBooking(b, patch, guarded) {
+    const d = this.read();
+    const row = d.bookings.find((x) => x.id === b.id);
+    if (!row || (guarded && (row.signed_at || null) !== (b.signed_at || null))) throw staleError();
+    if ("signature" in patch) patch = Object.assign({}, patch, { signed_terms: patch.signature ? termsOf(d.settings) : null });
+    Object.assign(row, patch);
+    this.write(d); return row;
+  },
   async deleteBooking(id) {
     const d = this.read();
     d.bookings = d.bookings.filter((x) => x.id !== id);
@@ -193,7 +213,10 @@ const LocalStore = {
     const d = this.read();
     const b = d.bookings.find((x) => x.sign_token === token && x.status !== "cancelled");
     if (!b) throw new Error("رابط العقد غير صالح أو أُلغي.");
+    if (b.signature) throw new Error("العقد موقّع من قبل");
+    if (!isSigImage(signature)) throw new Error("توقيع غير صالح");
     b.signature = signature;
+    b.signed_terms = termsOf(d.settings);
     b.signed_at = new Date().toISOString();
     b.sign_method = "link";
     b.status = "confirmed";
@@ -202,7 +225,13 @@ const LocalStore = {
   }
 };
 
+function termsOf(s) {
+  s = Object.assign({}, DEFAULT_SETTINGS, s || {});
+  return { terms_ar: s.terms_ar, terms_en: s.terms_en, checkin_time: s.checkin_time, checkout_time: s.checkout_time };
+}
 function contractView(b, settings) {
+  // العقد الموقّع يُعرض بشروطه وقت التوقيع
+  settings = Object.assign({}, settings, b.signed_terms || {});
   return {
     id: b.id, unit: b.unit, guest_name: b.guest_name, phone: b.phone,
     nationality: b.nationality, national_id: b.national_id, source: b.source,
@@ -233,17 +262,24 @@ const Supa = {
     const sess = this.session();
     headers["Authorization"] = "Bearer " + (opts.anon ? CFG.supabaseAnonKey : (sess && sess.access_token) || CFG.supabaseAnonKey);
     if (opts.prefer) headers["Prefer"] = opts.prefer;
-    const res = await fetch(CFG.supabaseUrl.replace(/\/$/, "") + path, {
+    let res;
+    try { res = await fetch(CFG.supabaseUrl.replace(/\/$/, "") + path, {
       method: opts.method || "GET",
       headers,
       body: opts.body ? JSON.stringify(opts.body) : undefined
-    });
+    }); } catch (e) { throw new Error("تعذّر الاتصال. تأكد من الإنترنت وأعد المحاولة."); }
+    // انتهت الجلسة: جدّدها وأعد الطلب مرة واحدة
+    if (res.status === 401 && !opts.anon && !opts._retried && await this.refresh()) {
+      return this.req(path, Object.assign({}, opts, { _retried: true }));
+    }
     const text = await res.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
     if (!res.ok) {
       const msg = (data && (data.message || data.msg || data.error_description || data.hint)) || ("خطأ " + res.status);
-      throw new Error(translateDbError(msg));
+      const err = new Error(translateDbError(msg));
+      err.status = res.status;
+      throw err;
     }
     return data;
   },
@@ -254,7 +290,14 @@ const Supa = {
     this.setSession({ access_token: data.access_token, refresh_token: data.refresh_token, user: data.user });
     return data.user;
   },
-  async refresh() {
+  // طلب تجديد واحد فقط حتى لو انتهت الجلسة أثناء عدة طلبات
+  refresh() {
+    if (!this._refreshing) {
+      this._refreshing = this._refresh().finally(() => { this._refreshing = null; });
+    }
+    return this._refreshing;
+  },
+  async _refresh() {
     const sess = this.session();
     if (!sess || !sess.refresh_token) return null;
     try {
@@ -263,7 +306,11 @@ const Supa = {
       });
       this.setSession({ access_token: data.access_token, refresh_token: data.refresh_token, user: data.user });
       return data.user;
-    } catch (e) { this.setSession(null); return null; }
+    } catch (e) {
+      // لا نحذف الجلسة بسبب انقطاع الإنترنت
+      if (e.status >= 400 && e.status < 500 && e.status !== 429) this.setSession(null);
+      return null;
+    }
   },
   logout() { this.setSession(null); }
 };
@@ -276,7 +323,7 @@ function translateDbError(msg) {
   return m;
 }
 
-const BOOKING_COLS = "id,unit,guest_name,phone,nationality,national_id,source,checkin,checkout,total,deposit,deposit_rule,is_eid,paid,security_deposit,status,signature,signed_at,sign_method,notes,created_at";
+const BOOKING_COLS = "id,unit,guest_name,phone,nationality,national_id,source,checkin,checkout,total,deposit,deposit_rule,is_eid,paid,security_deposit,status,signature,signed_at,sign_method,signed_terms,notes,created_at";
 const SupaStore = {
   async loadAll() {
     const [bookings, blocks, settingsRows] = await Promise.all([
@@ -301,17 +348,18 @@ const SupaStore = {
     const row = Object.assign({}, b);
     delete row.sign_token;
     if (row._tokenHash) { row.token_hash = row._tokenHash; delete row._tokenHash; }
-    const isNew = !b._exists;
     delete row._exists;
-    let out;
-    if (isNew) {
-      out = await Supa.req("/rest/v1/bookings", { method: "POST", body: row, prefer: "return=representation" });
-    } else {
-      out = await Supa.req("/rest/v1/bookings?id=eq." + encodeURIComponent(b.id), {
-        method: "PATCH", body: row, prefer: "return=representation"
-      });
-    }
+    const out = await Supa.req("/rest/v1/bookings", { method: "POST", body: row, prefer: "return=representation" });
     return (out && out[0]) || b;
+  },
+  // يرسل الحقول المتغيرة فقط. guarded: يرفض الحفظ إذا تغيّر التوقيع منذ آخر تحميل
+  async patchBooking(b, patch, guarded) {
+    const guard = !guarded ? "" : "&signed_at=" + (b.signed_at ? "eq." + encodeURIComponent(b.signed_at) : "is.null");
+    const out = await Supa.req("/rest/v1/bookings?id=eq." + encodeURIComponent(b.id) + guard + "&select=" + BOOKING_COLS, {
+      method: "PATCH", body: patch, prefer: "return=representation"
+    });
+    if (!out || !out.length) throw staleError();
+    return out[0];
   },
   async deleteBooking(id) {
     await Supa.req("/rest/v1/bookings?id=eq." + encodeURIComponent(id), { method: "DELETE" });
@@ -351,6 +399,14 @@ const SupaStore = {
 const Store = SUPA_ON ? SupaStore : LocalStore;
 
 /* ---------- منطق الحجوزات ---------- */
+async function updateBooking(b, patch, guarded) {
+  try {
+    Object.assign(b, await Store.patchBooking(b, patch, guarded));
+  } catch (e) {
+    if (e.stale) { try { await loadData(); } catch (e2) {} closeModal(); render(); }
+    throw e;
+  }
+}
 function findConflict(unit, checkin, checkout, excludeId) {
   for (const b of state.bookings) {
     if (b.unit !== unit || b.status === "cancelled" || b.id === excludeId) continue;
@@ -438,6 +494,7 @@ function bindBookingCards(root) {
 async function ensureToken(b) {
   let token = SUPA_ON ? tokenFor(b.id) : b.sign_token;
   if (!token) {
+    if (SUPA_ON && !confirm("رابط هذا العقد غير محفوظ على هذا الجهاز. سيصدر رابط جديد ويتوقف أي رابط أُرسل قبله. متابعة؟")) return null;
     token = newToken();
     await persistToken(b, token);
   }
@@ -445,13 +502,9 @@ async function ensureToken(b) {
 }
 async function persistToken(b, token) {
   if (SUPA_ON) {
-    b._tokenHash = await sha256hex(token);
-    b._exists = true;
-    await Store.saveBooking(b);
-    delete b._tokenHash;
+    await updateBooking(b, { token_hash: await sha256hex(token) });
   } else {
-    b.sign_token = token;
-    await Store.saveBooking(b);
+    await updateBooking(b, { sign_token: token });
   }
   saveToken(b.id, token);
 }
@@ -460,6 +513,7 @@ async function sendWhatsApp(id) {
   if (!b) return;
   try {
     const token = await ensureToken(b);
+    if (!token) return;
     window.open(whatsappLink(b, token), "_blank");
   } catch (e) { toast(e.message); }
 }
@@ -624,7 +678,7 @@ function openBookingForm(existing, preset) {
     '<p class="hint" id="f-checkout-hint"></p></div></div>' +
     '<div class="grid cols2"><div><label class="f">إجمالي الحجز (ريال) *</label><input type="number" id="f-total" min="0" step="any" required value="' + esc(b.total) + '"></div>' +
     '<div><label class="f">التأمين المسترد (ريال)</label><input type="number" id="f-security" min="0" step="any" value="' + esc(b.security_deposit) + '"></div></div>' +
-    '<div class="grid cols2"><div><label class="f">العربون (ريال)</label><input type="number" id="f-deposit" min="0" step="any" value="' + esc(b.deposit) + '"></div>' +
+    '<div class="grid cols2"><div><label class="f">العربون (ريال)</label><input type="number" id="f-deposit" min="0" step="any" placeholder="فاضي = نصف المبلغ" value="' + esc(b.deposit) + '"></div>' +
     '<div><label class="f">المدفوع فعليًا (ريال)</label><input type="number" id="f-paid" min="0" step="any" value="' + esc(b.paid) + '"></div></div>' +
     '<p class="hint" id="f-remaining"></p>' +
     '<label class="f">ملاحظات داخلية (لا تظهر للزبون)</label><textarea id="f-notes" style="min-height:60px">' + esc(b.notes || "") + "</textarea>" +
@@ -680,7 +734,7 @@ function openBookingForm(existing, preset) {
       security_deposit: Number($("#f-security").value) || 0,
       deposit_rule: rule,
       is_eid: rule === "eid",
-      deposit: Number($("#f-deposit").value) || 0,
+      deposit: $("#f-deposit").value.trim() === "" ? depositFor($("#f-total").value, "half") : Number($("#f-deposit").value) || 0,
       paid: Number($("#f-paid").value) || 0,
       notes: $("#f-notes").value.trim()
     });
@@ -697,10 +751,14 @@ function openBookingForm(existing, preset) {
         toast("تم إنشاء الحجز. افتحه واضغط «إرسال العقد واتساب» متى ما جاهز.");
         closeModal(); state.tab = "bookings"; render();
       } else {
-        rec._exists = true;
-        const saved = await Store.saveBooking(rec);
-        const i = state.bookings.findIndex((x) => x.id === rec.id);
-        state.bookings[i] = Object.assign({}, rec, saved, { _exists: true });
+        const patch = {};
+        EDIT_FIELDS.forEach((k) => { if (!sameField(k, rec[k], b[k])) patch[k] = rec[k]; });
+        if (b.signature && CONTRACT_FIELDS.some((k) => k in patch)) {
+          if (!confirm("العقد موقّع. تغيير بياناته يمسح التوقيع ويرجع الحجز معلّقًا حتى يوقّع الزبون من جديد. متابعة؟")) return;
+          Object.assign(patch, { signature: null, signed_at: null, sign_method: null });
+          if (b.status !== "cancelled") patch.status = "pending";
+        }
+        if (Object.keys(patch).length) await updateBooking(b, patch, true);
         toast("تم حفظ التعديل.");
         closeModal(); state.tab = "bookings"; render();
       }
@@ -732,16 +790,16 @@ function contractHtml(c) {
     "<div><span>عدد الليالي</span><b>" + nightsOf(c) + "</b></div>" +
     "<div><span>المبلغ الإجمالي</span><b>" + money(c.total) + "</b></div>" +
     "<div><span>التأمين المسترد</span><b>" + money(c.security_deposit) + "</b></div>" +
-    "<div><span>العربون</span><b>" + money(c.deposit) + " (" + (RULE_AR[c.deposit_rule] || "") + ")</b></div>" +
+    "<div><span>العربون</span><b>" + money(c.deposit) + (Number(c.deposit) > 0 && Number(c.deposit) * 2 === Number(c.total) ? " (نصف المبلغ)" : "") + "</b></div>" +
     "<div><span>المدفوع</span><b>" + money(c.paid) + "</b></div>" +
     "<div><span>المتبقي</span><b>" + money(remaining) + "</b></div></div>" +
     "<h3>الشروط والأحكام</h3><ol>" + termsAr.map((t) => "<li>" + esc(t) + "</li>").join("") + "</ol>" +
     "<h3 class='en'>Terms and Conditions</h3><ol class='en'>" + termsEn.map((t) => "<li>" + esc(t) + "</li>").join("") + "</ol>" +
     (c.signature
       ? "<h3>توقيع الزبون</h3>" +
-        (String(c.signature).startsWith("data:image")
-          ? '<img class="sigimg" alt="توقيع الزبون" src="' + c.signature + '">'
-          : "<p>" + esc(c.signature) + "</p>") +
+        (isSigImage(c.signature)
+          ? '<img class="sigimg" alt="توقيع الزبون" src="' + esc(c.signature) + '">'
+          : "<p>" + (/^data:/i.test(c.signature) ? "⚠️ توقيع غير صالح" : esc(c.signature)) + "</p>") +
         '<p class="hint">وُقّع بتاريخ ' + (c.signed_at ? new Date(c.signed_at).toLocaleString("ar-SA-u-ca-gregory-nu-latn") : "—") +
         (c.sign_method === "whatsapp" ? " (موافقة واتساب سجّلها المالك)" :
          c.sign_method === "owner" ? " (على جهاز المالك)" : " (من رابط العقد)") + "</p>"
@@ -793,8 +851,10 @@ function openBookingDetail(id) {
     } catch (e) { toast(e.message); }
   });
   on("#d-preview", async () => {
-    const t = await ensureToken(b);
-    window.open(signLink(t), "_blank");
+    try {
+      const t = await ensureToken(b);
+      if (t) window.open(signLink(t), "_blank");
+    } catch (e) { toast(e.message); }
   });
   on("#d-edit", () => openBookingForm(b));
   on("#d-sign-owner", () => openOwnerSign(b));
@@ -804,21 +864,20 @@ function openBookingDetail(id) {
   });
   on("#d-clear-sig", async () => {
     if (!confirm("مسح التوقيع يعيد الحجز معلّقًا بانتظار التوقيع. متابعة؟")) return;
-    b.signature = null; b.signed_at = null; b.sign_method = null; b.status = "pending"; b._exists = true;
-    try { await Store.saveBooking(b); toast("مُسح التوقيع ورجع الحجز معلّقًا."); render(); openBookingDetail(b.id); }
+    const patch = { signature: null, signed_at: null, sign_method: null };
+    if (b.status !== "cancelled") patch.status = "pending";
+    try { await updateBooking(b, patch, true); toast("مُسح التوقيع ورجع الحجز معلّقًا."); render(); openBookingDetail(b.id); }
     catch (e) { toast(e.message); }
   });
   on("#d-cancel", async () => {
     if (!confirm("إلغاء هذا الحجز؟ سيتحرر التاريخ في التقويم.")) return;
-    b.status = "cancelled"; b._exists = true;
-    try { await Store.saveBooking(b); toast("أُلغي الحجز."); closeModal(); render(); }
+    try { await updateBooking(b, { status: "cancelled" }); toast("أُلغي الحجز."); closeModal(); render(); }
     catch (e) { toast(e.message); }
   });
   on("#d-restore", async () => {
     const conflict = findConflict(b.unit, b.checkin, b.checkout, b.id);
     if (conflict) { toast("لا يمكن الاستعادة: يوجد تعارض في التواريخ."); return; }
-    b.status = b.signature ? "confirmed" : "pending"; b._exists = true;
-    try { await Store.saveBooking(b); toast("استُعيد الحجز."); render(); openBookingDetail(b.id); }
+    try { await updateBooking(b, { status: b.signature ? "confirmed" : "pending" }, true); toast("استُعيد الحجز."); render(); openBookingDetail(b.id); }
     catch (e) { toast(e.message); }
   });
   on("#d-delete", async () => {
@@ -832,13 +891,8 @@ function openBookingDetail(id) {
 }
 
 async function applyOwnerSignature(b, signature, method) {
-  b.signature = signature;
-  b.signed_at = new Date().toISOString();
-  b.sign_method = method;
-  b.status = "confirmed";
-  b._exists = true;
   try {
-    await Store.saveBooking(b);
+    await updateBooking(b, { signature, signed_at: new Date().toISOString(), sign_method: method, status: "confirmed" }, true);
     toast("تم التوقيع وصار الحجز مؤكدًا.");
     render(); openBookingDetail(b.id);
   } catch (e) { toast(e.message); }
@@ -1227,11 +1281,46 @@ function renderLogin() {
 }
 
 /* ---------- الإقلاع ---------- */
-async function loadData() {
-  const data = await Store.loadAll();
+async function loadData() { applyData(await Store.loadAll()); }
+function applyData(data) {
   state.bookings = (data.bookings || []).map((b) => Object.assign({}, b, { _exists: true }));
   state.blocks = (data.blocks || []).map((b) => Object.assign({}, b, { _exists: true }));
   state.settings = data.settings;
+}
+/* تحديث تلقائي: يجلب التواقيع الجديدة دون لمس نموذج مفتوح */
+let syncing = false;
+function isBusy() {
+  return document.hidden || !!$("#modal-bg") || state.tab === "settings" || state.tab === "more" ||
+    /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "");
+}
+async function sync() {
+  if (syncing || isBusy() || (SUPA_ON && !state.user)) return;
+  syncing = true;
+  try {
+    const data = await Store.loadAll();
+    if (isBusy()) return;
+    const unsigned = new Set(state.bookings.filter((b) => !b.signature).map((b) => b.id));
+    const before = JSON.stringify([state.bookings, state.blocks, state.settings]);
+    applyData(data);
+    if (JSON.stringify([state.bookings, state.blocks, state.settings]) === before) return;
+    const signed = state.bookings.filter((b) => b.signature && unsigned.has(b.id));
+    const y = scrollY;
+    render();
+    scrollTo(0, y);
+    if (signed.length) toast("✅ وقّع العقد: " + signed.map((b) => b.guest_name).join("، "));
+  } catch (e) {
+    if (SUPA_ON && !Supa.session()) { state.user = null; render(); toast("انتهت جلسة الدخول، سجّل دخولك من جديد."); }
+  } finally { syncing = false; }
+}
+function startSync() {
+  setInterval(sync, 45000);
+  document.addEventListener("visibilitychange", sync);
+}
+function renderOffline() {
+  $("#app").innerHTML = '<main class="wrap"><div class="card" style="text-align:center"><h2>تعذّر تحميل الحجوزات</h2>' +
+    '<p class="hint">تأكد من الإنترنت ثم أعد المحاولة. أنت ما زلت مسجل الدخول.</p>' +
+    '<button class="btn" id="retry">إعادة المحاولة</button></div></main>';
+  $("#retry").addEventListener("click", () => location.reload());
 }
 function render() {
   if (SUPA_ON && !state.user) { renderLogin(); return; }
@@ -1253,14 +1342,14 @@ async function boot() {
       state.user = sess.user;
       try { await loadData(); }
       catch (e) {
-        const user = await Supa.refresh();
-        if (user) { state.user = user; try { await loadData(); } catch (e2) { state.user = null; } }
-        else state.user = null;
+        if (Supa.session()) { renderOffline(); return; }
+        state.user = null;
       }
     }
   } else {
     await loadData();
   }
   render();
+  startSync();
 }
 document.addEventListener("DOMContentLoaded", boot);

@@ -50,7 +50,9 @@
    ببريدك وكلمة سر قوية تختارها أنت (هذا دخولك للتطبيق).
 4. من **Authentication ← Providers ← Email**: أوقف خيار
    **Allow new users to sign up** حتى لا يسجّل أحد غيرك.
-5. من **Settings ← API** انسخ قيمتين فقط:
+5. ارجع إلى **SQL Editor** وشغّل `supabase/security.sql` كاملًا
+   (يحصر الوصول في حساب المالك ويفعّل دوال العقد).
+6. من **Settings ← API** انسخ قيمتين فقط:
    **Project URL** و **anon public key**.
 
 ## الخطوة 3: لصق الإعدادات العامة
