@@ -1,7 +1,7 @@
 /* كنف PWA — service worker
    يخزّن هيكل التطبيق للعمل دون اتصال، ويحدّثه عند توفر نسخة جديدة.
    طلبات قاعدة البيانات (Supabase) لا تُخزَّن أبدًا. */
-const CACHE = "knf-v21";
+const CACHE = "knf-v22";
 const SHELL = [
   ".",
   "index.html",
@@ -9,6 +9,7 @@ const SHELL = [
   "app.js",
   "parse.js",
   "pdf.js",
+  "xlsx.js",
   "config.js",
   "manifest.webmanifest",
   "icons/icon-192-v3.png",
@@ -39,9 +40,9 @@ self.addEventListener("fetch", (e) => {
   const cached = () => caches.match(e.request, { ignoreSearch: true });
   const net = fetch(e.request)
       .then((res) => {
-        if (res.ok) {
+        if (res.ok) { // بدون ما بعد «؟» حتى لا يُحفظ رمز رابط العقد
           const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(e.request, copy));
+          caches.open(CACHE).then((c) => c.put(url.origin + url.pathname, copy));
         }
         return res;
       });

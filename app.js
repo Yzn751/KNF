@@ -1,4 +1,6 @@
 "use strict";
+// لا نعمل داخل إطار في موقع آخر، حتى لا يُخدع أحد بالضغط على أزرار التطبيق أو توقيع عقد
+if (window.top !== window.self) { document.documentElement.innerHTML = ""; throw new Error("framed"); }
 /* ============================================================
    كنف KNF — تطبيق حجوزات PWA
    يعمل بوضعين:
@@ -367,7 +369,7 @@ const SupaStore = {
       return availabilityData((await Supa.req("/rest/v1/rpc/get_availability", { method: "POST", body: {} })) || []);
     }
     const [bookings, blocks, settingsRows] = await Promise.all([
-      Supa.req("/rest/v1/bookings?select=" + BOOKING_COLS + "&order=checkin.asc"),
+      this.allBookings(),
       Supa.req("/rest/v1/blocks?select=*&order=from_date.asc"),
       Supa.req("/rest/v1/settings?select=*&id=eq.1")
     ]);
@@ -389,6 +391,14 @@ const SupaStore = {
     delete row._exists;
     const out = await Supa.req("/rest/v1/bookings?select=" + BOOKING_COLS, { method: "POST", body: row, prefer: "return=representation" });
     return (out && out[0]) || b;
+  },
+  async allBookings() {
+    const all = [], size = 1000;
+    for (;;) {
+      const page = (await Supa.req("/rest/v1/bookings?select=" + BOOKING_COLS + "&order=checkin.asc,id.asc&limit=" + size + "&offset=" + all.length)) || [];
+      all.push(...page);
+      if (page.length < size) return all;
+    }
   },
   // يرسل الحقول المتغيرة فقط. guarded: يرفض الحفظ إذا تغيّر التوقيع منذ آخر تحميل
   async patchBooking(b, patch, guarded) {
@@ -763,8 +773,10 @@ function renderBookings() {
     [["all", "الكل"], ["confirmed", "مؤكد"], ["pending", "معلّق"], ["cancelled", "ملغي"]].map(([v, l]) =>
       '<button data-filter="' + v + '" class="' + (state.filter === v ? "active" : "") + '">' + l + "</button>").join("") + "</span>" +
     (special ? '<p><span class="pill pending">' + special[0] + '</span> <button class="btn small ghost" data-filter="all">عرض الكل</button></p>' : "") +
+    (isOwner() ? '<div class="btnrow"><button class="btn small secondary" id="bk-export">⬇️ تصدير إكسل</button></div>' : "") +
     '<div id="bk-list"></div></div>'
   );
+  if (isOwner()) $("#bk-export").addEventListener("click", (e) => busy(e.currentTarget, exportBookings));
   const search = $("#bk-search");
   let timer;
   search.addEventListener("input", () => {
@@ -774,16 +786,40 @@ function renderBookings() {
   $$("[data-filter]").forEach((b) => b.addEventListener("click", () => { state.filter = b.dataset.filter; state.shown = 30; render(); }));
   fillBookings();
 }
+/* تصدير القائمة المعروضة (حسب البحث والفلتر) إلى ملف إكسل — للمالك فقط */
+async function exportBookings() {
+  const list = filteredBookings();
+  if (!list.length) { toast("ما فيه حجوزات للتصدير."); return; }
+  const columns = [
+    { title: "الاسم", width: 26 }, { title: "الجوال", width: 14 }, { title: "الهوية", width: 14 }, { title: "الجنسية", width: 12 },
+    { title: "الوحدة", width: 10 }, { title: "الدخول", width: 13, type: "date" }, { title: "الخروج", width: 13, type: "date" },
+    { title: "الليالي", width: 8, type: "number" }, { title: "الإجمالي", width: 12, type: "number" }, { title: "المدفوع", width: 12, type: "number" },
+    { title: "المتبقي", width: 12, type: "number" }, { title: "التأمين", width: 12, type: "number" }, { title: "الحالة", width: 12 },
+    { title: "المصدر", width: 14 }, { title: "ملاحظات", width: 34 }
+  ];
+  const rows = list.map((b) => {
+    const total = Number(b.total) || 0, paid = Number(b.paid) || 0;
+    return [b.guest_name, b.phone, b.national_id, b.nationality, "كنف " + b.unit, b.checkin, b.checkout, nightsOf(b),
+      total, paid, Math.max(0, total - paid), Number(b.security_deposit) || 0,
+      { pending: "معلّق", confirmed: "مؤكد", cancelled: "ملغي" }[b.status] || b.status, b.source, b.notes];
+  });
+  await KnfPdf.save(KnfXlsx.build("الحجوزات", columns, rows), "حجوزات كنف " + todayISO() + ".xlsx");
+}
 // نرسم 30 حجزًا فقط في كل مرة حتى لا يعلّق الجوال
-function fillBookings() {
-  const box = $("#bk-list");
-  if (!box) return;
+function filteredBookings() {
   const q = state.search.trim().replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
   const special = FILTERS[state.filter], day = opDay();
   let list = state.bookings.slice().sort((a, b) => special ? a.checkin.localeCompare(b.checkin) : b.checkin.localeCompare(a.checkin));
   if (special) list = list.filter((b) => b.status !== "cancelled" && special[1](b, day));
   else if (state.filter !== "all") list = list.filter((b) => b.status === state.filter);
   if (q) list = list.filter((b) => (b.guest_name + " " + b.phone + " " + (b.national_id || "")).includes(q));
+  return list;
+}
+function fillBookings() {
+  const box = $("#bk-list");
+  if (!box) return;
+  const list = filteredBookings();
+  if ($("#bk-export")) $("#bk-export").textContent = "⬇️ تصدير إكسل (" + list.length + ")";
   box.innerHTML = '<p class="hint">' + list.length + " حجز</p>" +
     (list.length ? list.slice(0, state.shown).map((b) => bookingCard(b)).join("") : '<div class="empty">لا توجد حجوزات مطابقة.</div>') +
     (list.length > state.shown ? '<div class="btnrow"><button class="btn secondary" id="bk-more" style="flex:1">عرض المزيد</button></div>' : "");

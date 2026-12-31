@@ -112,7 +112,7 @@ const KnfPdf = (function () {
 
   // الجوال: قائمة المشاركة (حفظ في الملفات / واتساب). الكمبيوتر: تنزيل مباشر
   async function save(blob, name) {
-    const file = new File([blob], name, { type: "application/pdf" });
+    const file = new File([blob], name, { type: blob.type || "application/pdf" });
     if (matchMedia("(pointer: coarse)").matches && navigator.canShare && navigator.canShare({ files: [file] })) {
       try { await navigator.share({ files: [file], title: name }); return; }
       catch (e) { if (e.name === "AbortError") return; }

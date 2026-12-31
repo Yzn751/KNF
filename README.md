@@ -51,7 +51,7 @@
 4. من **Authentication ← Providers ← Email**: أوقف خيار
    **Allow new users to sign up** حتى لا يسجّل أحد غيرك.
 5. ارجع إلى **SQL Editor** وشغّل `supabase/security.sql` كاملًا
-   (يحصر الوصول في حساب المالك ويفعّل دوال العقد)، ثم `supabase/roles.sql` (صلاحيات الموظفين).
+   (يحصر الوصول في حساب المالك ويفعّل دوال العقد)، ثم `supabase/roles.sql` (صلاحيات الموظفين)، ثم `supabase/hardening.sql` (تقوية إضافية).
    وانشر الدالة `supabase/functions/manage-staff` لإضافة الموظفين من داخل التطبيق.
 6. من **Settings ← API** انسخ قيمتين فقط:
    **Project URL** و **anon public key**.
