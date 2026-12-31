@@ -96,8 +96,8 @@ table.cal td{
   font-weight:700;cursor:pointer;min-width:38px;
 }
 table.cal td small{display:block;font-size:10px;font-weight:600;color:var(--muted)}
-table.cal td.free{background:#f2f6ea}
-table.cal td.confirmed{background:var(--ok-bg);border-color:#bcdcc6;color:var(--ok)}
+table.cal td.free{background:#dff3e2;border-color:#a9d8b4;color:#1e7a3c}
+table.cal td.confirmed{background:#fbe3e1;border-color:#efb3ae;color:#b3352c}
 table.cal td.pending{background:var(--warn-bg);border-color:#e5cf9e;color:var(--warn)}
 table.cal td.closed{background:var(--closed-bg);color:var(--closed)}
 table.cal td.today{outline:2px solid var(--gold)}

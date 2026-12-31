@@ -539,8 +539,8 @@ function renderCalendar() {
     '<table class="cal"><tr>' + ["الأحد","الاثنين","الثلاثاء","الأربعاء","الخميس","الجمعة","السبت"].map((d) => "<th>" + d + "</th>").join("") +
     "</tr><tr>" + cells + "</tr></table>" +
     '<div class="legend">' +
-    '<span><i style="background:#f2f6ea"></i>متاح</span>' +
-    '<span><i style="background:var(--ok-bg)"></i>محجوز (مؤكد)</span>' +
+    '<span><i style="background:#dff3e2"></i>متاح</span>' +
+    '<span><i style="background:#fbe3e1"></i>محجوز (مؤكد)</span>' +
     '<span><i style="background:var(--warn-bg)"></i>معلّق (بانتظار التوقيع)</span>' +
     '<span><i style="background:var(--closed-bg)"></i>مغلق</span></div>' +
     '<p class="hint">اضغط أي يوم: المتاح يفتح حجزًا جديدًا بتاريخه، والمحجوز يفتح تفاصيل الحجز.</p></div>'
