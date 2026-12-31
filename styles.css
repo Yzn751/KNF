@@ -2,7 +2,7 @@
   --cream:#f6efe4; --cream2:#efe3d0; --card:#fffaf1; --ink:#33241a; --muted:#7d6a58;
   --brown:#6b4a2f; --brown2:#3b2a1e; --gold:#b98a52; --line:#e2d3ba;
   --ok:#2e7d4f; --ok-bg:#e2f1e6; --warn:#a86a12; --warn-bg:#f8ecd4;
-  --bad:#a33b2e; --bad-bg:#f7e3de; --closed:#6e6259; --closed-bg:#e8e0d5;
+  --bad:#a33b2e; --bad-bg:#f7e3de; --closed:#ffffff; --closed-bg:#141210;
   --radius:16px; --shadow:0 6px 22px rgba(59,42,30,.12);
 }
 *{box-sizing:border-box}
@@ -102,7 +102,8 @@ table.cal td small{display:block;font-size:10px;font-weight:600;color:var(--mute
 table.cal td.free{background:#dff3e2;border-color:#a9d8b4;color:#1e7a3c}
 table.cal td.confirmed{background:#fbe3e1;border-color:#efb3ae;color:#b3352c}
 table.cal td.pending{background:var(--warn-bg);border-color:#e5cf9e;color:var(--warn)}
-table.cal td.closed{background:var(--closed-bg);color:var(--closed)}
+table.cal td.closed{background:var(--closed-bg);border-color:var(--closed-bg);color:var(--closed)}
+table.cal td.closed small{color:inherit}
 table.cal td.today{outline:2px solid var(--gold)}
 table.cal td.dim{opacity:.35}
 .legend{display:flex;flex-wrap:wrap;gap:12px;font-size:13px;color:var(--muted);margin-top:8px}
