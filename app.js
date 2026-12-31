@@ -710,8 +710,8 @@ function openBookingForm(existing, preset) {
 
 function contractHtml(c) {
   const remaining = Math.max(0, (Number(c.total) || 0) - (Number(c.paid) || 0));
-  const termsAr = String(c.terms_ar || "").split("\n").filter((s) => s.trim());
-  const termsEn = String(c.terms_en || "").split("\n").filter((s) => s.trim());
+  const termsAr = String(c.terms_ar || DEFAULT_TERMS_AR).split("\n").filter((s) => s.trim());
+  const termsEn = String(c.terms_en || DEFAULT_TERMS_EN).split("\n").filter((s) => s.trim());
   const created = c.created_at ? toISODate(new Date(c.created_at)) : c.checkin;
   return '<div class="contract"><div class="chead">' + logoHtml() +
     "<h2>عقد التسكين — منتجع كنف</h2><div class='hint'>Accommodation Contract — KNF Resort</div></div>" +
@@ -1239,7 +1239,7 @@ function render() {
 }
 async function boot() {
   if ("serviceWorker" in navigator) {
-    try { await navigator.serviceWorker.register("sw.js"); } catch (e) {}
+    try { const reg = await navigator.serviceWorker.register("sw.js"); reg.update(); } catch (e) {}
   }
   const token = new URLSearchParams(location.search).get("sign");
   if (token) { renderGuest(token); return; }
