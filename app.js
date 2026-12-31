@@ -82,16 +82,24 @@ function toISODate(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "
 function parseDate(iso) { const [y, m, d] = String(iso).split("-").map(Number); return new Date(y, m - 1, d); }
 function addDays(iso, n) { const d = parseDate(iso); d.setDate(d.getDate() + n); return toISODate(d); }
 function todayISO() { return toISODate(new Date()); }
-function fmtGreg(iso) {
-  if (!iso) return "—";
-  return new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(parseDate(iso));
+// يوم التشغيل: قبل وقت الخروج فجرًا نبقى على ليلة أمس لأن الضيف ما زال موجودًا
+function opDay() {
+  const s = state.settings, now = new Date(), t = pad(now.getHours()) + ":" + pad(now.getMinutes());
+  return s.checkout_time < s.checkin_time && t < s.checkout_time ? addDays(todayISO(), -1) : todayISO();
 }
-function fmtHijri(iso) {
-  if (!iso) return "—";
-  try {
-    return new Intl.DateTimeFormat("ar-SA-u-ca-islamic-umalqura-nu-latn", { day: "numeric", month: "long", year: "numeric" }).format(parseDate(iso));
-  } catch (e) { return "—"; }
+// يمنع الضغط المتكرر ويبين أن العمل جارٍ
+async function busy(btn, fn) {
+  if (!btn || btn.disabled) return;
+  const old = btn.innerHTML;
+  btn.disabled = true; btn.textContent = "لحظة…";
+  try { return await fn(); } finally { btn.disabled = false; btn.innerHTML = old; }
 }
+const GREG = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+const MONTH_FMT = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { month: "long", year: "numeric" });
+let HIJRI_FMT = null;
+try { HIJRI_FMT = new Intl.DateTimeFormat("ar-SA-u-ca-islamic-umalqura-nu-latn", { day: "numeric", month: "long", year: "numeric" }); } catch (e) {}
+function fmtGreg(iso) { return iso ? GREG.format(parseDate(iso)) : "—"; }
+function fmtHijri(iso) { return iso && HIJRI_FMT ? HIJRI_FMT.format(parseDate(iso)) : "—"; }
 function fmtTime(t) {
   const [h, m] = String(t || "15:00").split(":").map(Number);
   const suffix = h < 12 ? "صباحًا" : "مساءً";
@@ -131,6 +139,9 @@ function staleError() {
 
 /* ---------- حالة التطبيق ---------- */
 const CFG = window.KNF_CONFIG || {};
+const ROLE_AR = { owner: "المالك", editor: "موظف حجوزات", viewer: "مشاهدة المتاح فقط" };
+const isOwner = () => state.role === "owner";
+const canEdit = () => state.role === "owner" || state.role === "editor";
 const SUPA_ON = !!(CFG.supabaseUrl && CFG.supabaseAnonKey);
 const state = {
   tab: "home",
@@ -142,6 +153,8 @@ const state = {
   search: "",
   filter: "all",
   user: null,
+  role: null,           // owner | editor | viewer
+  shown: 30,            // عدد الحجوزات المعروضة
   loading: true
 };
 
@@ -151,13 +164,27 @@ const state = {
 const LS_KEY = "knf-demo-v1";
 const LS_TOKENS = "knf-sign-tokens-v1"; // روابط التوقيع المحفوظة على جهاز المالك
 function loadTokenMap() { try { return JSON.parse(localStorage.getItem(LS_TOKENS) || "{}"); } catch (e) { return {}; } }
-function saveToken(bookingId, token) {
-  const m = loadTokenMap(); m[bookingId] = token;
-  localStorage.setItem(LS_TOKENS, JSON.stringify(m));
-}
 function tokenFor(bookingId) { return loadTokenMap()[bookingId] || null; }
 
+// المشاهد يستلم تواريخ فقط بدون أي بيانات عملاء
+function availabilityData(rows) {
+  return {
+    bookings: rows.filter((r) => r.kind !== "closed").map((r, i) => ({ id: "v" + i, unit: r.unit, checkin: r.from_date, checkout: r.to_date, status: r.kind })),
+    blocks: rows.filter((r) => r.kind === "closed").map((r, i) => ({ id: "k" + i, unit: r.unit, from_date: r.from_date, to_date: r.to_date })),
+    settings: Object.assign({}, DEFAULT_SETTINGS)
+  };
+}
 const LocalStore = {
+  async role() { return localStorage.getItem("knf-demo-role") || "owner"; },
+  async signatureOf(b) { return (this.read().bookings.find((x) => x.id === b.id) || {}).signature || null; },
+  async listStaff() { return JSON.parse(localStorage.getItem("knf-demo-staff") || "[]"); },
+  async staffAction(body) {
+    let l = await this.listStaff();
+    if (body.action === "create") l.push({ user_id: uid(), name: body.name, email: body.email, role: body.role });
+    if (body.action === "role") l.forEach((x) => { if (x.user_id === body.user_id) x.role = body.role; });
+    if (body.action === "remove") l = l.filter((x) => x.user_id !== body.user_id);
+    localStorage.setItem("knf-demo-staff", JSON.stringify(l));
+  },
   read() {
     try {
       const raw = JSON.parse(localStorage.getItem(LS_KEY) || "null");
@@ -168,6 +195,11 @@ const LocalStore = {
   write(data) { localStorage.setItem(LS_KEY, JSON.stringify(data)); },
   async loadAll() {
     const d = this.read();
+    if (state.role === "viewer") {
+      return availabilityData((d.bookings || []).filter((b) => b.status !== "cancelled")
+        .map((b) => ({ unit: b.unit, from_date: b.checkin, to_date: b.checkout, kind: b.status }))
+        .concat((d.blocks || []).map((b) => ({ unit: b.unit, from_date: b.from_date, to_date: b.to_date, kind: "closed" }))));
+    }
     return { bookings: d.bookings || [], blocks: d.blocks || [], settings: Object.assign({}, DEFAULT_SETTINGS, d.settings || {}) };
   },
   async saveBooking(b) {
@@ -263,11 +295,13 @@ const Supa = {
     headers["Authorization"] = "Bearer " + (opts.anon ? CFG.supabaseAnonKey : (sess && sess.access_token) || CFG.supabaseAnonKey);
     if (opts.prefer) headers["Prefer"] = opts.prefer;
     let res;
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 20000);
     try { res = await fetch(CFG.supabaseUrl.replace(/\/$/, "") + path, {
       method: opts.method || "GET",
-      headers,
+      headers, signal: ctl.signal,
       body: opts.body ? JSON.stringify(opts.body) : undefined
-    }); } catch (e) { throw new Error("تعذّر الاتصال. تأكد من الإنترنت وأعد المحاولة."); }
+    }); } catch (e) { throw new Error("تعذّر الاتصال أو الشبكة بطيئة. تأكد من الإنترنت وأعد المحاولة."); }
+    finally { clearTimeout(timer); }
     // انتهت الجلسة: جدّدها وأعد الطلب مرة واحدة
     if (res.status === 401 && !opts.anon && !opts._retried && await this.refresh()) {
       return this.req(path, Object.assign({}, opts, { _retried: true }));
@@ -323,9 +357,19 @@ function translateDbError(msg) {
   return m;
 }
 
-const BOOKING_COLS = "id,unit,guest_name,phone,nationality,national_id,source,checkin,checkout,total,deposit,deposit_rule,is_eid,paid,security_deposit,status,signature,signed_at,sign_method,signed_terms,notes,created_at";
+const BOOKING_COLS = "id,unit,guest_name,phone,nationality,national_id,source,checkin,checkout,total,deposit,deposit_rule,is_eid,paid,security_deposit,status,signed_at,sign_method,signed_terms,notes,created_at,sign_token,token_hash";
 const SupaStore = {
+  async role() { return Supa.req("/rest/v1/rpc/my_role", { method: "POST", body: {} }); },
+  async signatureOf(b) {
+    const out = await Supa.req("/rest/v1/bookings?select=signature&id=eq." + encodeURIComponent(b.id));
+    return (out && out[0] && out[0].signature) || null;
+  },
+  async listStaff() { return (await Supa.req("/rest/v1/staff?select=user_id,name,email,role&order=created_at.asc")) || []; },
+  async staffAction(body) { return Supa.req("/functions/v1/manage-staff", { method: "POST", body }); },
   async loadAll() {
+    if (state.role === "viewer") {
+      return availabilityData((await Supa.req("/rest/v1/rpc/get_availability", { method: "POST", body: {} })) || []);
+    }
     const [bookings, blocks, settingsRows] = await Promise.all([
       Supa.req("/rest/v1/bookings?select=" + BOOKING_COLS + "&order=checkin.asc"),
       Supa.req("/rest/v1/blocks?select=*&order=from_date.asc"),
@@ -346,10 +390,8 @@ const SupaStore = {
   },
   async saveBooking(b) {
     const row = Object.assign({}, b);
-    delete row.sign_token;
-    if (row._tokenHash) { row.token_hash = row._tokenHash; delete row._tokenHash; }
     delete row._exists;
-    const out = await Supa.req("/rest/v1/bookings", { method: "POST", body: row, prefer: "return=representation" });
+    const out = await Supa.req("/rest/v1/bookings?select=" + BOOKING_COLS, { method: "POST", body: row, prefer: "return=representation" });
     return (out && out[0]) || b;
   },
   // يرسل الحقول المتغيرة فقط. guarded: يرفض الحفظ إذا تغيّر التوقيع منذ آخر تحميل
@@ -401,7 +443,8 @@ const Store = SUPA_ON ? SupaStore : LocalStore;
 /* ---------- منطق الحجوزات ---------- */
 async function updateBooking(b, patch, guarded) {
   try {
-    Object.assign(b, await Store.patchBooking(b, patch, guarded));
+    const saved = await Store.patchBooking(b, patch, guarded);
+    Object.assign(b, patch, saved);
   } catch (e) {
     if (e.stale) { try { await loadData(); } catch (e2) {} closeModal(); render(); }
     throw e;
@@ -443,12 +486,15 @@ function whatsappLink(b, token) {
 
 /* ---------- الهيكل العام ---------- */
 const TABS = [
-  { id: "home", label: "الرئيسية", icon: "⌂" },
-  { id: "calendar", label: "التقويم", icon: "▦" },
-  { id: "bookings", label: "الحجوزات", icon: "☰" },
-  { id: "more", label: "المزيد", icon: "⋯" },
-  { id: "settings", label: "الإعدادات", icon: "⚙" }
+  { id: "home", label: "الرئيسية", icon: "⌂", roles: ["owner", "editor"] },
+  { id: "calendar", label: "التقويم", icon: "▦", roles: ["owner", "editor", "viewer"] },
+  { id: "bookings", label: "الحجوزات", icon: "☰", roles: ["owner", "editor"] },
+  { id: "more", label: "المزيد", icon: "⋯", roles: ["owner", "editor", "viewer"] },
+  { id: "settings", label: "الإعدادات", icon: "⚙", roles: ["owner"] }
 ];
+const myTabs = () => TABS.filter((t) => t.roles.includes(state.role));
+const firstTab = () => (state.role === "viewer" ? "calendar" : "home");
+function go(tab) { state.tab = tab; if (tab !== firstTab()) guardBack(); render(); scrollTo(0, 0); }
 
 function logoHtml() {
   return '<div class="logo" aria-hidden="true"><img src="icons/icon-512-v2.png" alt=""></div>';
@@ -462,13 +508,13 @@ function renderShell(contentHtml) {
   $("#app").innerHTML =
     '<header class="topbar"><div class="brand">' + logoHtml() +
     '<div><h1>منتجع كنف</h1><small>إدارة الحجوزات والعقود</small></div></div>' +
-    '<button class="btn small" data-act="new-booking">+ حجز جديد</button></header>' +
+    (canEdit() ? '<button class="btn small" data-act="new-booking">+ حجز جديد</button>' : "") + "</header>" +
     '<main class="wrap">' + demoBanner() + contentHtml + "</main>" +
-    '<nav class="bottomnav">' + TABS.map((t) =>
+    '<nav class="bottomnav" style="grid-template-columns:repeat(' + myTabs().length + ',1fr)">' + myTabs().map((t) =>
       '<button data-tab="' + t.id + '" class="' + (state.tab === t.id ? "active" : "") + '">' +
       '<span class="ic">' + t.icon + "</span>" + t.label + "</button>").join("") + "</nav>";
   $$(".bottomnav button").forEach((btn) => btn.addEventListener("click", () => {
-    state.tab = btn.dataset.tab; render();
+    state.filter = "all"; state.search = ""; state.shown = 30; go(btn.dataset.tab);
   }));
   const nb = $('[data-act="new-booking"]');
   if (nb) nb.addEventListener("click", () => openBookingForm(null));
@@ -491,77 +537,130 @@ function bindBookingCards(root) {
   $$("[data-wa-booking]", root).forEach((el) => el.addEventListener("click", () => sendWhatsApp(el.dataset.waBooking)));
 }
 
+// الرابط محفوظ مع الحجز ويعمل من كل الأجهزة. الحجوزات القديمة: نستعيده من هذا الجهاز إن كان ما زال ساريًا
 async function ensureToken(b) {
-  let token = SUPA_ON ? tokenFor(b.id) : b.sign_token;
-  if (!token) {
-    if (SUPA_ON && !confirm("رابط هذا العقد غير محفوظ على هذا الجهاز. سيصدر رابط جديد ويتوقف أي رابط أُرسل قبله. متابعة؟")) return null;
-    token = newToken();
-    await persistToken(b, token);
+  if (b.sign_token) return b.sign_token;
+  const local = tokenFor(b.id);
+  if (local && b.token_hash && await sha256hex(local) === b.token_hash) {
+    await updateBooking(b, { sign_token: local });
+    return local;
   }
+  if (local && b.token_hash && !confirm("رابط هذا العقد تغيّر من جهاز آخر. سيصدر رابط جديد ويتوقف أي رابط أُرسل قبله. متابعة؟")) return null;
+  if (!local && b.token_hash && !confirm("رابط هذا العقد غير محفوظ. سيصدر رابط جديد ويتوقف أي رابط أُرسل قبله. متابعة؟")) return null;
+  const token = newToken();
+  await persistToken(b, token);
   return token;
 }
 async function persistToken(b, token) {
-  if (SUPA_ON) {
-    await updateBooking(b, { token_hash: await sha256hex(token) });
-  } else {
-    await updateBooking(b, { sign_token: token });
-  }
-  saveToken(b.id, token);
+  await updateBooking(b, { sign_token: token, token_hash: await sha256hex(token) });
 }
+function openUrl(url) { if (!window.open(url, "_blank")) location.href = url; }
 async function sendWhatsApp(id) {
   const b = state.bookings.find((x) => x.id === id);
   if (!b) return;
   try {
     const token = await ensureToken(b);
-    if (!token) return;
-    window.open(whatsappLink(b, token), "_blank");
+    if (token) openUrl(whatsappLink(b, token));
   } catch (e) { toast(e.message); }
 }
 
-/* ---------- الرئيسية ---------- */
-function renderHome() {
-  const today = todayISO();
-  const tomorrow = addDays(today, 1);
-  const active = state.bookings.filter((b) => b.status !== "cancelled");
-  const checkinsToday = active.filter((b) => b.checkin === today);
-  const checkoutsDawn = active.filter((b) => b.checkout === tomorrow);
-  const awaitingSign = active.filter((b) => b.status === "pending" && b.checkout >= today);
-  const awaitingDeposit = active.filter((b) => b.checkout >= today && (Number(b.paid) || 0) < (Number(b.deposit) || 0));
-  const upcoming = active.filter((b) => b.checkout >= today)
-    .sort((a, b) => a.checkin.localeCompare(b.checkin)).slice(0, 6);
+/* ---------- العقد PDF ---------- */
+async function downloadContract(c) {
+  const lines = (t) => String(t).split("\n").filter((s) => s.trim());
+  const remaining = Math.max(0, (Number(c.total) || 0) - (Number(c.paid) || 0));
+  const created = c.created_at ? toISODate(new Date(c.created_at)) : c.checkin;
+  const when = (d, t) => fmtGreg(d) + " — " + fmtHijri(d) + (t ? " — الساعة " + fmtTime(t) : "");
+  const sections = [
+    { title: "معلومات العقد", rows: [["رقم الحجز", String(c.id).slice(0, 8)], ["حالة الحجز", STATUS_AR[c.status] || c.status], ["تاريخ الحجز", when(created)]] },
+    { title: "بيانات الزائر", rows: [["الاسم", c.guest_name], ["الجنسية", c.nationality || "—"], ["الهوية", c.national_id || "—"], ["الجوال", c.phone]] },
+    { title: "تفاصيل الحجز", rows: [["الوحدة", "كنف " + c.unit], ["عدد الليالي", String(nightsOf(c))],
+      ["الدخول", when(c.checkin, c.checkin_time)], ["الخروج", when(c.checkout, c.checkout_time)],
+      ["المبلغ الإجمالي", money(c.total)], ["التأمين المسترد", money(c.security_deposit)],
+      ["العربون", money(c.deposit)], ["المدفوع", money(c.paid)], ["المتبقي", money(remaining)]] },
+    { title: "الشروط والأحكام", list: lines(c.terms_ar || DEFAULT_TERMS_AR) },
+    { title: "Terms and Conditions", rtl: false, list: lines(c.terms_en || DEFAULT_TERMS_EN) }
+  ];
+  const signed = c.signed_at ? "وُقّع بتاريخ " + new Date(c.signed_at).toLocaleString("ar-SA-u-ca-gregory-nu-latn") : "";
+  if (isSigImage(c.signature)) sections.push({ title: "توقيع الزبون", image: c.signature, text: signed });
+  else sections.push({ title: "توقيع الزبون", text: c.signature && !/^data:/i.test(c.signature) ? c.signature + " — " + signed : "لم يُوقّع بعد" });
+  const blob = await KnfPdf.build({ title: "عقد التسكين — منتجع كنف", subtitle: "Accommodation Contract — KNF Resort", logo: "icons/icon-512-v2.png", footer: "منتجع كنف", sections });
+  await KnfPdf.save(blob, "عقد كنف " + c.unit + " - " + String(c.guest_name).replace(/[\\/:*?"<>|]/g, " ").trim() + " - " + c.checkin + ".pdf");
+}
 
+/* ---------- الرئيسية ---------- */
+const FILTERS = {
+  in: ["دخول اليوم", (b, d) => b.checkin === d],
+  out: ["خروج الفجر", (b, d) => b.checkout === addDays(d, 1)],
+  sign: ["بانتظار التوقيع", (b, d) => b.status === "pending" && b.checkout > d],
+  deposit: ["بانتظار العربون", (b, d) => b.checkout > d && (Number(b.paid) || 0) < (Number(b.deposit) || 0)]
+};
+function renderHome() {
+  const today = opDay();
+  const active = state.bookings.filter((b) => b.status !== "cancelled");
+  const upcoming = active.filter((b) => b.checkout > today)
+    .sort((a, b) => a.checkin.localeCompare(b.checkin)).slice(0, 6);
   const unitCard = (unit) => {
     const st = dayStatus(unit, today);
-    const label = st.kind === "free" ? "متاحة اليوم" :
-      st.kind === "closed" ? "مغلقة اليوم" :
-      (st.kind === "confirmed" ? "محجوزة اليوم — " : "معلّقة اليوم — ") + esc(st.booking.guest_name);
-    const pill = st.kind === "free" ? "free" : st.kind === "closed" ? "closed" : st.kind;
-    return '<div class="card unit-status"><div><h2 style="margin:0">كنف ' + unit + '</h2>' +
-      '<span class="hint">' + label + '</span></div><span class="pill ' + pill + '">' +
-      (st.kind === "free" ? "متاح" : st.kind === "closed" ? "مغلق" : STATUS_AR[st.kind]) + "</span></div>";
+    const next = active.filter((b) => b.unit === unit && b.checkin > today).sort((a, b) => a.checkin.localeCompare(b.checkin))[0];
+    const pill = st.booking ? st.kind : st.kind === "closed" ? "closed" : "free";
+    return '<button class="card unit-tile" data-tile="' + unit + '"><span class="tile-top"><b>كنف ' + unit + '</b><span class="pill ' + pill + '">' +
+      (st.kind === "free" ? "متاح" : st.kind === "closed" ? "مغلق" : st.kind === "confirmed" ? "محجوز" : "معلّق") + "</span></span>" +
+      "<span class='tile-name'>" + (st.booking ? esc(st.booking.guest_name) : st.kind === "closed" ? esc(st.block.reason || "مغلق") : "فاضي اليوم") + "</span>" +
+      '<span class="hint">' + (next ? "القادم: " + esc(fmtGreg(next.checkin).replace(/ \d{4}$/, "")) : "لا يوجد حجز قادم") + "</span></button>";
   };
-
+  const stat = (k, icon) => {
+    const n = active.filter((b) => FILTERS[k][1](b, today)).length;
+    return '<button class="stat' + (n && (k === "sign" || k === "deposit") ? " attention" : "") + '" data-stat="' + k + '"><b>' + n + "</b><span>" + icon + " " + FILTERS[k][0] + "</span></button>";
+  };
   renderShell(
-    '<div class="grid cols2">' + unitCard(1) + unitCard(2) + "</div>" +
-    '<div class="grid cols4">' +
-    '<div class="stat"><b>' + checkinsToday.length + "</b><span>دخول اليوم<br>3 عصرًا</span></div>" +
-    '<div class="stat"><b>' + checkoutsDawn.length + "</b><span>خروج الفجر<br>3 فجرًا</span></div>" +
-    '<div class="stat"><b>' + awaitingSign.length + "</b><span>بانتظار<br>التوقيع</span></div>" +
-    '<div class="stat"><b>' + awaitingDeposit.length + "</b><span>بانتظار<br>العربون</span></div></div>" +
-    '<div class="card"><h2>إجراءات سريعة</h2><div class="btnrow">' +
-    '<button class="btn" id="qa-new">+ حجز جديد</button>' +
-    '<button class="btn secondary" id="qa-cal">التقويم</button>' +
-    '<button class="btn secondary" id="qa-block">إغلاق أيام (صيانة)</button>' +
-    "</div></div>" +
+    '<div class="home-actions"><button class="btn" id="qa-msg">📋 حجز من رسالة العميل</button>' +
+    '<button class="btn secondary" id="qa-new">+ حجز يدوي</button></div>' +
+    '<h2 class="sec">الوضع الآن</h2><div class="tiles">' + UNITS.map(unitCard).join("") + "</div>" +
+    '<h2 class="sec">اليوم والمتابعة</h2><div class="grid cols4">' + stat("in", "🔑") + stat("out", "🌙") + stat("sign", "✍️") + stat("deposit", "💰") + "</div>" +
     '<div class="card"><h2>الحجوزات القادمة</h2>' +
-    (upcoming.length ? upcoming.map((b) => bookingCard(b, true)).join("") :
-      '<div class="empty">لا حجوزات قادمة بعد.<br>اضغط «حجز جديد» للبدء.</div>') +
+    (upcoming.length ? upcoming.map((b) => bookingCard(b, true)).join("") + '<div class="btnrow"><button class="btn ghost" id="qa-all">عرض كل الحجوزات</button></div>' :
+      '<div class="empty">لا حجوزات قادمة بعد.<br>اضغط «حجز من رسالة العميل» للبدء.</div>') +
     "</div>"
   );
+  $("#qa-msg").addEventListener("click", () => openMessageForm());
   $("#qa-new").addEventListener("click", () => openBookingForm(null));
-  $("#qa-cal").addEventListener("click", () => { state.tab = "calendar"; render(); });
-  $("#qa-block").addEventListener("click", () => openBlockForm());
+  if ($("#qa-all")) $("#qa-all").addEventListener("click", () => { state.filter = "all"; go("bookings"); });
+  $$("[data-stat]").forEach((el) => el.addEventListener("click", () => { state.filter = el.dataset.stat; state.search = ""; state.shown = 30; go("bookings"); }));
+  $$("[data-tile]").forEach((el) => el.addEventListener("click", () => {
+    const unit = Number(el.dataset.tile), st = dayStatus(unit, today);
+    if (st.booking) openBookingDetail(st.booking.id);
+    else { state.calUnit = unit; state.calMonth = null; go("calendar"); }
+  }));
   bindBookingCards(document);
+}
+
+/* ---------- حجز من رسالة العميل ---------- */
+const FIELD_AR = { guest_name: "الاسم", phone: "الجوال", national_id: "الهوية", unit: "الوحدة", checkin: "تاريخ الدخول", nights: "عدد الليالي", total: "الإجمالي", deposit: "العربون", paid: "المدفوع", security_deposit: "التأمين", nationality: "الجنسية", source: "المصدر", notes: "ملاحظات" };
+function openMessageForm(text) {
+  const modal = openModal("حجز من رسالة العميل",
+    '<p class="hint">الصق رسالة العميل كما هي. البرنامج يوزّع البيانات على الحجز، تراجعها أنت، وبعد الحفظ يفتح لك العقد جاهزًا للإرسال.</p>' +
+    '<form id="msg-form"><textarea id="msg-text" style="min-height:210px" placeholder="الاسم: محمد العتيبي&#10;الجوال: 05xxxxxxxx&#10;رقم الهوية: 1xxxxxxxxx&#10;كنف 1&#10;تاريخ الدخول: 15/1&#10;الإجمالي: 1500">' + esc(text || "") + "</textarea>" +
+    '<div class="btnrow"><button class="btn" type="submit">توزيع البيانات</button>' +
+    '<button class="btn secondary" type="button" id="msg-paste">لصق</button>' +
+    '<button class="btn ghost" type="button" id="msg-tpl">نسخ نموذج أرسله للعميل</button></div></form>');
+  const box = $("#msg-text", modal);
+  $("#msg-paste", modal).addEventListener("click", async () => {
+    try { box.value = await navigator.clipboard.readText(); modal._dirty = true; } catch (e) { box.focus(); toast("اضغط مطولًا داخل المربع واختر «لصق»."); }
+  });
+  $("#msg-tpl", modal).addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(MSG_TEMPLATE); toast("نُسخ النموذج، أرسله للعميل ليعبّيه."); }
+    catch (e) { box.value = MSG_TEMPLATE; box.select(); toast("انسخ النموذج من المربع."); }
+  });
+  $("#msg-form", modal).addEventListener("submit", (e) => {
+    e.preventDefault();
+    const r = KnfParse.parse(box.value, todayISO());
+    const found = Object.keys(r);
+    if (!found.length) { toast("ما لقيت بيانات في الرسالة. تأكد أنك لصقتها كاملة."); return; }
+    if (r.source && !SOURCES.includes(r.source)) delete r.source;
+    const missing = ["guest_name", "phone", "national_id", "unit", "checkin", "total"].filter((k) => r[k] === undefined);
+    openBookingForm(null, r, { message: box.value, found, missing });
+  });
+  box.focus();
 }
 
 /* ---------- التقويم ---------- */
@@ -571,8 +670,8 @@ function renderCalendar() {
   const year = first.getFullYear(), month = first.getMonth();
   const startOffset = first.getDay(); // الأحد=0
   const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const monthName = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { month: "long", year: "numeric" }).format(first);
-  const today = todayISO();
+  const monthName = MONTH_FMT.format(first);
+  const today = opDay();
   let cells = "";
   for (let i = 0; i < startOffset; i++) cells += "<td class='dim'></td>";
   for (let d = 1; d <= daysInMonth; d++) {
@@ -585,8 +684,8 @@ function renderCalendar() {
     if ((startOffset + d) % 7 === 0 && d < daysInMonth) cells += "</tr><tr>";
   }
   renderShell(
-    '<div class="card"><div class="cal-head"><button class="btn small ghost" id="cal-prev">‹ السابق</button>' +
-    "<b>" + monthName + '</b><button class="btn small ghost" id="cal-next">التالي ›</button></div>' +
+    '<div class="card"><div class="cal-head"><button class="btn small ghost" id="cal-prev">الشهر الماضي</button>' +
+    "<b>" + monthName + '</b><button class="btn small ghost" id="cal-next">الشهر الجاي</button></div>' +
     '<div style="text-align:center;margin-bottom:10px"><span class="seg">' +
     UNITS.map((u) => '<button data-unit="' + u + '" class="' + (state.calUnit === u ? "active" : "") + '">كنف ' + u + "</button>").join("") +
     "</span></div>" +
@@ -597,7 +696,7 @@ function renderCalendar() {
     '<span><i style="background:#fbe3e1"></i>محجوز (مؤكد)</span>' +
     '<span><i style="background:var(--warn-bg)"></i>معلّق (بانتظار التوقيع)</span>' +
     '<span><i style="background:var(--closed-bg)"></i>مغلق</span></div>' +
-    '<p class="hint">اضغط أي يوم: المتاح يفتح حجزًا جديدًا بتاريخه، والمحجوز يفتح تفاصيل الحجز.</p></div>'
+    (canEdit() ? '<p class="hint">اضغط أي يوم: المتاح يفتح حجزًا جديدًا بتاريخه، والمحجوز يفتح تفاصيل الحجز.</p>' : "") + "</div>"
   );
   $("#cal-prev").addEventListener("click", () => { state.calMonth = new Date(year, month - 1, 1); render(); });
   $("#cal-next").addEventListener("click", () => { state.calMonth = new Date(year, month + 1, 1); render(); });
@@ -605,6 +704,7 @@ function renderCalendar() {
   $$("[data-day]").forEach((td) => td.addEventListener("click", () => {
     const iso = td.dataset.day;
     const st = dayStatus(state.calUnit, iso);
+    if (!canEdit()) { toast(fmtGreg(iso) + ": " + (st.kind === "free" ? "متاح" : st.kind === "closed" ? "مغلق" : "محجوز")); return; }
     if (st.booking) openBookingDetail(st.booking.id);
     else if (st.kind === "closed") toast("هذا اليوم مغلق" + (st.block.reason ? ": " + st.block.reason : ""));
     else openBookingForm(null, { unit: state.calUnit, checkin: iso });
@@ -613,63 +713,96 @@ function renderCalendar() {
 
 /* ---------- الحجوزات ---------- */
 function renderBookings() {
-  const q = state.search.trim();
-  let list = state.bookings.slice().sort((a, b) => b.checkin.localeCompare(a.checkin));
-  if (state.filter !== "all") list = list.filter((b) => b.status === state.filter);
-  if (q) list = list.filter((b) =>
-    (b.guest_name + " " + b.phone + " " + (b.national_id || "")).includes(q));
+  const special = FILTERS[state.filter];
   renderShell(
     '<div class="card"><h2>الحجوزات</h2>' +
     '<input class="search" type="text" id="bk-search" placeholder="ابحث بالاسم أو الجوال أو الهوية…" value="' + esc(state.search) + '">' +
     '<span class="seg">' +
     [["all", "الكل"], ["confirmed", "مؤكد"], ["pending", "معلّق"], ["cancelled", "ملغي"]].map(([v, l]) =>
-      '<button data-filter="' + v + '" class="' + (state.filter === v ? "active" : "") + '">' + l + "</button>").join("") +
-    "</span>" +
-    (list.length ? list.map((b) => bookingCard(b)).join("") :
-      '<div class="empty">لا توجد حجوزات مطابقة.</div>') +
-    "</div>"
+      '<button data-filter="' + v + '" class="' + (state.filter === v ? "active" : "") + '">' + l + "</button>").join("") + "</span>" +
+    (special ? '<p><span class="pill pending">' + special[0] + '</span> <button class="btn small ghost" data-filter="all">عرض الكل</button></p>' : "") +
+    '<div id="bk-list"></div></div>'
   );
   const search = $("#bk-search");
+  let timer;
   search.addEventListener("input", () => {
-    state.search = search.value;
-    const pos = search.selectionStart;
-    renderBookings();
-    const s2 = $("#bk-search"); s2.focus(); s2.setSelectionRange(pos, pos);
+    clearTimeout(timer);
+    timer = setTimeout(() => { state.search = search.value; state.shown = 30; fillBookings(); }, 180);
   });
-  $$("[data-filter]").forEach((b) => b.addEventListener("click", () => { state.filter = b.dataset.filter; render(); }));
-  bindBookingCards(document);
+  $$("[data-filter]").forEach((b) => b.addEventListener("click", () => { state.filter = b.dataset.filter; state.shown = 30; render(); }));
+  fillBookings();
+}
+// نرسم 30 حجزًا فقط في كل مرة حتى لا يعلّق الجوال
+function fillBookings() {
+  const box = $("#bk-list");
+  if (!box) return;
+  const q = state.search.trim().replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
+  const special = FILTERS[state.filter], day = opDay();
+  let list = state.bookings.slice().sort((a, b) => special ? a.checkin.localeCompare(b.checkin) : b.checkin.localeCompare(a.checkin));
+  if (special) list = list.filter((b) => b.status !== "cancelled" && special[1](b, day));
+  else if (state.filter !== "all") list = list.filter((b) => b.status === state.filter);
+  if (q) list = list.filter((b) => (b.guest_name + " " + b.phone + " " + (b.national_id || "")).includes(q));
+  box.innerHTML = '<p class="hint">' + list.length + " حجز</p>" +
+    (list.length ? list.slice(0, state.shown).map((b) => bookingCard(b)).join("") : '<div class="empty">لا توجد حجوزات مطابقة.</div>') +
+    (list.length > state.shown ? '<div class="btnrow"><button class="btn secondary" id="bk-more" style="flex:1">عرض المزيد</button></div>' : "");
+  bindBookingCards(box);
+  if ($("#bk-more")) $("#bk-more").addEventListener("click", () => { state.shown += 30; fillBookings(); });
 }
 
 /* ---------- نوافذ منبثقة ---------- */
-function openModal(html) {
+/* زر رجوع ثابت أعلى كل نافذة، وزر الرجوع في الجوال يقفل النافذة بدل ما يطلع من التطبيق */
+function guardBack() { if (!(history.state && history.state.knf)) history.pushState({ knf: 1 }, ""); }
+function openModal(title, html, onBack) {
   closeModal();
   const bg = document.createElement("div");
   bg.className = "modal-bg"; bg.id = "modal-bg";
-  bg.innerHTML = '<div class="modal" role="dialog" aria-modal="true">' + html + "</div>";
-  bg.addEventListener("click", (e) => { if (e.target === bg) closeModal(); });
+  bg.innerHTML = '<div class="modal" role="dialog" aria-modal="true"><div class="modal-head">' +
+    '<button type="button" class="btn small" data-back>→ رجوع</button><b>' + title + "</b></div>" + html + "</div>";
+  bg._onBack = onBack || null;
+  bg.addEventListener("click", (e) => { if (e.target === bg) requestClose(); });
+  bg.addEventListener("input", () => { bg._dirty = true; });
+  $("[data-back]", bg).addEventListener("click", requestClose);
   document.body.appendChild(bg);
+  document.body.classList.add("no-scroll");
+  guardBack();
   return bg;
 }
-function closeModal() { const m = $("#modal-bg"); if (m) m.remove(); }
+function closeModal() { const m = $("#modal-bg"); if (m) m.remove(); document.body.classList.remove("no-scroll"); }
+function requestClose() {
+  const m = $("#modal-bg");
+  if (!m) return true;
+  if (m._dirty && !confirm("ما حفظت اللي كتبته. ترجع وتتركه؟")) return false;
+  closeModal();
+  if (m._onBack) m._onBack();
+  return true;
+}
+window.addEventListener("popstate", () => {
+  if ($("#modal-bg")) requestClose();
+  else if (state.role && state.tab !== firstTab()) { state.tab = firstTab(); render(); }
+  if ($("#modal-bg") || (state.role && state.tab !== firstTab())) guardBack();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") requestClose(); });
 
-function openBookingForm(existing, preset) {
+function openBookingForm(existing, preset, msg) {
   preset = preset || {};
-  const b = existing || {
-    id: uid(), unit: preset.unit || 1, guest_name: "", phone: "", nationality: "سعودي",
-    national_id: "", source: "واتساب", checkin: preset.checkin || todayISO(), nights: 1,
+  const b = existing || Object.assign({
+    id: uid(), unit: 1, guest_name: "", phone: "", nationality: "سعودي",
+    national_id: "", source: "واتساب", checkin: todayISO(), nights: 1,
     total: "", deposit_rule: "half", is_eid: false, deposit: "", paid: "",
     security_deposit: state.settings.default_security, status: "pending", notes: ""
-  };
-  const nights = existing ? nightsOf(b) : 1;
-  const modal = openModal(
-    "<h2>" + (existing ? "تعديل الحجز" : "حجز جديد") + "</h2>" +
+  }, preset);
+  const nights = existing ? nightsOf(b) : b.nights;
+  const names = (l) => l.map((k) => FIELD_AR[k]).filter(Boolean).join("، ");
+  const modal = openModal(existing ? "تعديل الحجز" : "حجز جديد",
+    (msg ? '<div class="banner ok">✅ تعبّأ من الرسالة: ' + names(msg.found) + ". راجعها قبل الحفظ.</div>" +
+      (msg.missing.length ? '<div class="banner">⚠️ ناقص، عبّه بنفسك: <b>' + names(msg.missing) + "</b></div>" : "") : "") +
     '<form id="bk-form">' +
     '<label class="f">الوحدة</label><span class="seg" id="f-unit">' +
     UNITS.map((u) => '<button type="button" data-u="' + u + '" class="' + (b.unit === u ? "active" : "") + '">كنف ' + u + "</button>").join("") + "</span>" +
     '<label class="f">اسم الزبون *</label><input type="text" id="f-name" required value="' + esc(b.guest_name) + '">' +
-    '<label class="f">رقم الجوال *</label><input type="tel" id="f-phone" required dir="ltr" style="text-align:left" placeholder="05xxxxxxxx" inputmode="numeric" maxlength="10" pattern="[0-9]{10}" title="رقم الجوال لازم يكون 10 أرقام" value="' + esc(b.phone) + '">' +
+    '<label class="f">رقم الجوال *</label><input type="tel" id="f-phone" required dir="ltr" style="text-align:left" placeholder="05xxxxxxxx" inputmode="tel" value="' + esc(b.phone) + '">' +
     '<div class="grid cols2"><div><label class="f">الجنسية</label><input type="text" id="f-nat" value="' + esc(b.nationality || "") + '"></div>' +
-    '<div><label class="f">الهوية</label><input type="text" id="f-id" required inputmode="numeric" maxlength="10" pattern="[0-9]{10}" title="الهوية لازم تكون 10 أرقام" placeholder="10 أرقام" value="' + esc(b.national_id || "") + '"></div></div>' +
+    '<div><label class="f">الهوية</label><input type="text" id="f-id" inputmode="numeric" placeholder="10 أرقام" value="' + esc(b.national_id || "") + '"></div></div>' +
     '<label class="f">مصدر الحجز</label><select id="f-source">' +
     SOURCES.map((s) => '<option ' + (b.source === s ? "selected" : "") + ">" + s + "</option>").join("") + "</select>" +
     '<div class="grid cols2"><div><label class="f">تاريخ الدخول *</label><input type="date" id="f-checkin" required value="' + b.checkin + '">' +
@@ -683,11 +816,13 @@ function openBookingForm(existing, preset) {
     '<p class="hint" id="f-remaining"></p>' +
     '<label class="f">ملاحظات داخلية (لا تظهر للزبون)</label><textarea id="f-notes" style="min-height:60px">' + esc(b.notes || "") + "</textarea>" +
     '<div class="btnrow"><button class="btn" type="submit">' + (existing ? "حفظ التعديل" : "إنشاء الحجز") + "</button>" +
-    '<button class="btn ghost" type="button" id="f-cancel">إلغاء</button></div></form>'
+    '<button class="btn ghost" type="button" id="f-cancel">رجوع</button></div></form>',
+    existing ? () => openBookingDetail(b.id) : msg ? () => openMessageForm(msg.message) : null
   );
+  if (msg) modal._dirty = true;
   let unit = b.unit;
   $$("#f-unit button", modal).forEach((btn) => btn.addEventListener("click", () => {
-    unit = Number(btn.dataset.u);
+    unit = Number(btn.dataset.u); modal._dirty = true;
     $$("#f-unit button", modal).forEach((x) => x.classList.toggle("active", x === btn));
   }));
   const recalc = () => {
@@ -701,7 +836,7 @@ function openBookingForm(existing, preset) {
   ["f-total", "f-paid", "f-checkin", "f-nights"].forEach((id) =>
     $("#" + id, modal).addEventListener("input", recalc));
   recalc();
-  $("#f-cancel", modal).addEventListener("click", closeModal);
+  $("#f-cancel", modal).addEventListener("click", requestClose);
   $("#bk-form", modal).addEventListener("submit", async (e) => {
     e.preventDefault();
     const checkin = $("#f-checkin").value;
@@ -718,10 +853,12 @@ function openBookingForm(existing, preset) {
     const digits = (v) => String(v).replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/\D/g, "");
     const phoneDigits = digits($("#f-phone").value);
     const idDigits = digits($("#f-id").value);
-    if (phoneDigits.length !== 10) { toast("رقم الجوال لازم يكون 10 أرقام بالضبط."); $("#f-phone").focus(); return; }
-    if (idDigits.length !== 10) { toast("رقم الهوية لازم يكون 10 أرقام بالضبط."); $("#f-id").focus(); return; }
-    $("#f-phone").value = phoneDigits;
-    $("#f-id").value = idDigits;
+    const samePhone = existing && $("#f-phone").value.trim() === String(b.phone || "");
+    const sameId = existing && $("#f-id").value.trim() === String(b.national_id || "");
+    if (!samePhone && phoneDigits.length !== 10) { toast("رقم الجوال لازم يكون 10 أرقام بالضبط."); $("#f-phone").focus(); return; }
+    if (!sameId && idDigits.length !== 10) { toast("رقم الهوية لازم يكون 10 أرقام بالضبط."); $("#f-id").focus(); return; }
+    if (!samePhone) $("#f-phone").value = phoneDigits;
+    if (!sameId) $("#f-id").value = idDigits;
     const rec = Object.assign({}, b, {
       unit,
       guest_name: $("#f-name").value.trim(),
@@ -739,30 +876,29 @@ function openBookingForm(existing, preset) {
       notes: $("#f-notes").value.trim()
     });
     delete rec.nights;
-    try {
+    const saveBtn = $("#bk-form button[type=submit]", modal);
+    await busy(saveBtn, async () => { try {
       if (!existing) {
         rec.created_at = new Date().toISOString();
         const token = newToken();
-        if (SUPA_ON) rec._tokenHash = await sha256hex(token); else rec.sign_token = token;
+        rec.sign_token = token; rec.token_hash = await sha256hex(token);
         const saved = await Store.saveBooking(rec);
-        saveToken(saved.id || rec.id, token);
         state.bookings.push(Object.assign({}, rec, saved, { _exists: true }));
-        delete state.bookings[state.bookings.length - 1]._tokenHash;
-        toast("تم إنشاء الحجز. افتحه واضغط «إرسال العقد واتساب» متى ما جاهز.");
-        closeModal(); state.tab = "bookings"; render();
+        toast("تم إنشاء الحجز والعقد جاهز. أرسله للعميل ✅");
+        closeModal(); render(); openBookingDetail(rec.id);
       } else {
         const patch = {};
         EDIT_FIELDS.forEach((k) => { if (!sameField(k, rec[k], b[k])) patch[k] = rec[k]; });
-        if (b.signature && CONTRACT_FIELDS.some((k) => k in patch)) {
+        if (b.signed_at && CONTRACT_FIELDS.some((k) => k in patch)) {
           if (!confirm("العقد موقّع. تغيير بياناته يمسح التوقيع ويرجع الحجز معلّقًا حتى يوقّع الزبون من جديد. متابعة؟")) return;
           Object.assign(patch, { signature: null, signed_at: null, sign_method: null });
           if (b.status !== "cancelled") patch.status = "pending";
         }
         if (Object.keys(patch).length) await updateBooking(b, patch, true);
         toast("تم حفظ التعديل.");
-        closeModal(); state.tab = "bookings"; render();
+        closeModal(); render(); openBookingDetail(b.id);
       }
-    } catch (err) { toast(err.message); }
+    } catch (err) { toast(err.message); } });
   });
 }
 
@@ -807,36 +943,40 @@ function contractHtml(c) {
     "</div>";
 }
 
-function openBookingDetail(id) {
+async function openBookingDetail(id) {
   const b = state.bookings.find((x) => x.id === id);
-  if (!b) return;
-  const token = SUPA_ON ? tokenFor(b.id) : b.sign_token;
-  const modal = openModal(
-    "<h2>" + esc(b.guest_name) + " — كنف " + b.unit + ' <span class="pill ' + b.status + '">' + STATUS_AR[b.status] + "</span></h2>" +
+  if (!b || !canEdit()) return;
+  if (b.signed_at && !b.signature) {
+    toast("جارٍ فتح العقد…");
+    try { b.signature = await Store.signatureOf(b); } catch (e) { toast(e.message); return; }
+  }
+  const token = b.sign_token;
+  const modal = openModal(esc(b.guest_name) + " — كنف " + b.unit,
+    '<p style="margin:10px 0"><span class="pill ' + b.status + '">' + STATUS_AR[b.status] + "</span></p>" +
     (b.notes ? '<p class="hint">ملاحظات داخلية: ' + esc(b.notes) + "</p>" : "") +
-    '<div class="card" style="margin:0 0 12px"><h3 style="margin-top:0">رابط توقيع الزبون</h3>' +
-    '<p class="hint">رابط خاص بهذا الحجز فقط. يروح تلقائيًا داخل رسالة الواتساب، ويفتحه الزبون فيوقّع مباشرة بدون أي رقم، وبمجرد توقيعه يصير الحجز مؤكدًا.</p>' +
-    (token ? '<p><code style="word-break:break-all">' + esc(signLink(token)) + "</code></p>"
-           : '<p class="hint">الرابط محفوظ على الجهاز الذي أُنشئ منه الحجز. من هذا الجهاز أصدر رابطًا جديدًا وسيُلغى القديم.</p>') +
-    '<div class="btnrow">' +
+    '<div class="actions">' +
     (b.status !== "cancelled" ? '<button class="btn wa" id="d-wa">إرسال العقد واتساب</button>' : "") +
-    (token ? '<button class="btn secondary" id="d-copy">نسخ الرابط</button>' : "") +
-    '<button class="btn secondary" id="d-regen">إصدار رابط جديد</button>' +
-    '<button class="btn ghost" id="d-preview">معاينة صفحة الزبون</button></div></div>' +
-    contractHtml(contractView(b, state.settings)) +
-    '<div class="btnrow">' +
+    '<button class="btn" id="d-pdf">تحميل العقد PDF</button>' +
     '<button class="btn secondary" id="d-edit">تعديل الحجز</button>' +
-    (b.status === "pending" ? '<button class="btn secondary" id="d-sign-owner">توقيع على جهازي</button>' +
-      '<button class="btn secondary" id="d-sign-wa">تسجيل موافقة واتساب</button>' : "") +
-    (b.signature ? '<button class="btn danger" id="d-clear-sig">مسح التوقيع</button>' : "") +
+    (b.status === "pending" ? '<button class="btn secondary" id="d-sign-owner">توقيع على جهازي</button>' : "") + "</div>" +
+    '<details class="card more"><summary>رابط العقد وخيارات أكثر</summary>' +
+    (token ? '<p><code style="word-break:break-all">' + esc(signLink(token)) + "</code></p>" : '<p class="hint">يظهر الرابط هنا بعد أول إرسال للعقد.</p>') +
+    '<div class="btnrow">' +
+    (token ? '<button class="btn small secondary" id="d-copy">نسخ الرابط</button>' : "") +
+    '<button class="btn small secondary" id="d-preview">معاينة صفحة الزبون</button>' +
+    '<button class="btn small secondary" id="d-regen">إصدار رابط جديد</button>' +
+    (b.status === "pending" ? '<button class="btn small secondary" id="d-sign-wa">تسجيل موافقة واتساب</button>' : "") +
+    (b.signed_at ? '<button class="btn small danger" id="d-clear-sig">مسح التوقيع</button>' : "") +
     (b.status !== "cancelled"
-      ? '<button class="btn danger" id="d-cancel">إلغاء الحجز</button>'
-      : '<button class="btn secondary" id="d-restore">استعادة الحجز</button>') +
-    '<button class="btn danger" id="d-delete">حذف نهائي</button>' +
-    '<button class="btn ghost" id="d-close">إغلاق</button></div>'
+      ? '<button class="btn small danger" id="d-cancel">إلغاء الحجز</button>'
+      : '<button class="btn small secondary" id="d-restore">استعادة الحجز</button>') +
+    (isOwner() ? '<button class="btn small danger" id="d-delete">حذف نهائي</button>' : "") + "</div></details>" +
+    contractHtml(contractView(b, state.settings))
   );
   const on = (sel, fn) => { const el = $(sel, modal); if (el) el.addEventListener("click", fn); };
-  on("#d-close", closeModal);
+  on("#d-pdf", (e) => busy(e.currentTarget, async () => {
+    try { await downloadContract(contractView(b, state.settings)); } catch (err) { toast("تعذّر تجهيز الملف، أعد المحاولة."); }
+  }));
   on("#d-wa", () => sendWhatsApp(b.id));
   on("#d-copy", async () => {
     try { await navigator.clipboard.writeText(signLink(token)); toast("نُسخ رابط العقد."); }
@@ -853,7 +993,7 @@ function openBookingDetail(id) {
   on("#d-preview", async () => {
     try {
       const t = await ensureToken(b);
-      if (t) window.open(signLink(t), "_blank");
+      if (t) openUrl(signLink(t));
     } catch (e) { toast(e.message); }
   });
   on("#d-edit", () => openBookingForm(b));
@@ -877,7 +1017,7 @@ function openBookingDetail(id) {
   on("#d-restore", async () => {
     const conflict = findConflict(b.unit, b.checkin, b.checkout, b.id);
     if (conflict) { toast("لا يمكن الاستعادة: يوجد تعارض في التواريخ."); return; }
-    try { await updateBooking(b, { status: b.signature ? "confirmed" : "pending" }, true); toast("استُعيد الحجز."); render(); openBookingDetail(b.id); }
+    try { await updateBooking(b, { status: b.signed_at ? "confirmed" : "pending" }, true); toast("استُعيد الحجز."); render(); openBookingDetail(b.id); }
     catch (e) { toast(e.message); }
   });
   on("#d-delete", async () => {
@@ -927,16 +1067,16 @@ function initSignaturePad(modal) {
 }
 
 function openOwnerSign(b) {
-  const modal = openModal(
-    "<h2>توقيع الزبون على جهازك</h2>" +
+  const modal = openModal("توقيع الزبون على جهازك",
     '<p class="hint">سلّم الجهاز للزبون ' + esc(b.guest_name) + " ليوقّع بإصبعه، وبمجرد الحفظ يصير الحجز مؤكدًا.</p>" +
     signaturePadHtml() +
     '<label class="checkline"><input type="checkbox" id="own-accept"><span>أقر بأنني قرأت العقد وشروطه وأوافق عليها.</span></label>' +
     '<div class="btnrow"><button class="btn" id="own-save">حفظ التوقيع وتأكيد الحجز</button>' +
-    '<button class="btn ghost" id="own-cancel">إلغاء</button></div>'
+    '<button class="btn ghost" id="own-cancel">رجوع</button></div>',
+    () => openBookingDetail(b.id)
   );
   const padCtl = initSignaturePad(modal);
-  $("#own-cancel", modal).addEventListener("click", () => openBookingDetail(b.id));
+  $("#own-cancel", modal).addEventListener("click", requestClose);
   $("#own-save", modal).addEventListener("click", async () => {
     if (!padCtl.isDirty()) { toast("وقّع أولًا في المربع."); return; }
     if (!$("#own-accept", modal).checked) { toast("لازم يوافق الزبون على الشروط."); return; }
@@ -946,8 +1086,7 @@ function openOwnerSign(b) {
 
 /* ---------- إغلاق أيام ---------- */
 function openBlockForm() {
-  const modal = openModal(
-    "<h2>إغلاق أيام (صيانة / استخدام خاص)</h2>" +
+  const modal = openModal("إغلاق أيام (صيانة / استخدام خاص)",
     '<form id="bl-form"><label class="f">الوحدة</label><select id="bl-unit">' +
     UNITS.map((u) => '<option value="' + u + '">كنف ' + u + "</option>").join("") + "</select>" +
     '<div class="grid cols2"><div><label class="f">من تاريخ</label><input type="date" id="bl-from" required value="' + todayISO() + '"></div>' +
@@ -955,7 +1094,7 @@ function openBlockForm() {
     '<p class="hint">مثال: إغلاق يوم واحد بتاريخ 10 يعني من 10 إلى 11.</p>' +
     '<label class="f">السبب</label><input type="text" id="bl-reason" placeholder="صيانة، استخدام خاص…">' +
     '<div class="btnrow"><button class="btn" type="submit">إغلاق</button>' +
-    '<button class="btn ghost" type="button" id="bl-cancel">إلغاء</button></div></form>' +
+    '<button class="btn ghost" type="button" id="bl-cancel">رجوع</button></div></form>' +
     (state.blocks.length
       ? "<h3>الأيام المغلقة</h3>" + state.blocks.map((bl) =>
           '<div class="booking"><div class="row"><div><b>كنف ' + bl.unit + "</b>" +
@@ -964,7 +1103,7 @@ function openBlockForm() {
           '<button class="btn small danger" data-del-block="' + bl.id + '">فتح</button></div></div>').join("")
       : "")
   );
-  $("#bl-cancel", modal).addEventListener("click", closeModal);
+  $("#bl-cancel", modal).addEventListener("click", requestClose);
   $$("[data-del-block]", modal).forEach((btn) => btn.addEventListener("click", async () => {
     try {
       await Store.deleteBlock(btn.dataset.delBlock);
@@ -999,6 +1138,11 @@ window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); defe
 function renderMore() {
   const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
   renderShell(
+    (state.user ? '<div class="card"><h2>حسابي</h2><p class="hint">' + esc(state.user.email || "") + "<br>الصلاحية: <b>" + ROLE_AR[state.role] +
+      '</b></p><div class="btnrow"><button class="btn danger small" id="m-logout">تسجيل الخروج</button></div></div>' : "") +
+    (isOwner() ? '<div class="card"><h2>إغلاق أيام للصيانة</h2>' +
+    '<p class="hint">أغلق أيامًا لكنف 1 أو كنف 2 فتظهر «مغلق» في التقويم ويُمنع الحجز فيها.</p>' +
+    '<div class="btnrow"><button class="btn secondary" id="more-block">إدارة الإغلاق</button></div></div>' : "") +
     '<div class="card"><h2>تثبيت التطبيق على الشاشة</h2>' +
     (deferredInstall
       ? '<p class="hint">جهازك يدعم التثبيت المباشر.</p><div class="btnrow"><button class="btn" id="install-btn">تثبيت تطبيق كنف</button></div>'
@@ -1014,26 +1158,24 @@ function renderMore() {
     "<li>أكّد التثبيت، وبتظهر أيقونة كنف على شاشتك.</li></ol>" +
     '<p class="hint">التحديثات تنزل على نفس الرابط والأيقونة، ما تحتاج تثبيت من جديد.</p></div>' +
 
-    '<div class="card"><h2>إغلاق أيام للصيانة</h2>' +
-    '<p class="hint">أغلق أيامًا لكنف 1 أو كنف 2 فتظهر «مغلق» في التقويم ويُمنع الحجز فيها.</p>' +
-    '<div class="btnrow"><button class="btn secondary" id="more-block">إدارة الإغلاق</button></div></div>' +
-
-    '<div class="card"><h2>استيراد الحجوزات (CSV)</h2>' +
+    (!isOwner() ? "" : '<div class="card"><h2>استيراد الحجوزات (CSV)</h2>' +
     '<p class="hint">صدّر حجوزاتك من نظامك الحالي بصيغة CSV ثم ارفع الملف هنا. الأعمدة المتوقعة: ' +
     'الاسم، الجوال، الوحدة، تاريخ الدخول، الليالي أو تاريخ الخروج، الإجمالي، العربون، المدفوع، المصدر، الهوية، الجنسية. ' +
     'بنعاين النتيجة أولًا ونرفض المتعارض والمكرر قبل الحفظ.</p>' +
     '<input type="file" id="csv-file" accept=".csv,text/csv">' +
-    '<div id="csv-preview"></div></div>' +
+    '<div id="csv-preview"></div></div>') +
 
-    '<div class="card"><h2>سياسة العربون والتوقيت</h2>' +
+    (!canEdit() ? "" : '<div class="card"><h2>سياسة العربون والتوقيت</h2>' +
     '<p class="hint">الدخول الساعة ' + fmtTime(state.settings.checkin_time) + " والخروج " + fmtTime(state.settings.checkout_time) +
     " فجر اليوم التالي، ولا يوجد مبيت. العربون نصف المبلغ أو 1000 ريال، وفي العيد نصف المبلغ. " +
     "التأمين المسترد الافتراضي " + money(state.settings.default_security) + " وقابل للتعديل لكل حجز.</p></div>" +
 
     '<div class="card"><h2>كيف يوقّع الزبون؟</h2>' +
     '<p class="hint">من تفاصيل أي حجز اضغط «إرسال العقد واتساب»، وبيروح رابط عقد خاص بهذا الحجز داخل الرسالة الأولى. ' +
-    "الزبون يفتحه فيشوف عقده وحده ويوقّع بإصبعه بدون أي رقم أو رمز، وبمجرد توقيعه يصير الحجز مؤكدًا عندك تلقائيًا.</p></div>"
+    "الزبون يفتحه فيشوف عقده وحده ويوقّع بإصبعه بدون أي رقم أو رمز، وبمجرد توقيعه يصير الحجز مؤكدًا عندك تلقائيًا.</p></div>")
   );
+  const lo = $("#m-logout");
+  if (lo) lo.addEventListener("click", logout);
   const ib = $("#install-btn");
   if (ib) ib.addEventListener("click", async () => {
     if (!deferredInstall) return;
@@ -1042,8 +1184,10 @@ function renderMore() {
     deferredInstall = null;
     render();
   });
-  $("#more-block").addEventListener("click", openBlockForm);
-  $("#csv-file").addEventListener("change", handleCsvFile);
+  if (isOwner()) {
+    $("#more-block").addEventListener("click", openBlockForm);
+    $("#csv-file").addEventListener("change", handleCsvFile);
+  }
   if (isIOS && !deferredInstall) { /* الدليل النصي أعلاه يكفي */ }
 }
 
@@ -1161,9 +1305,8 @@ async function handleCsvFile(e) {
     for (const c of accepted) {
       try {
         const token = newToken();
-        if (SUPA_ON) c._tokenHash = await sha256hex(token); else c.sign_token = token;
+        c.sign_token = token; c.token_hash = await sha256hex(token);
         const saved = await Store.saveBooking(c);
-        saveToken(saved.id || c.id, token);
         state.bookings.push(Object.assign({}, c, saved, { _exists: true }));
         ok++;
       } catch (err) { /* تعارض من قاعدة البيانات: نتجاوزه */ }
@@ -1173,10 +1316,63 @@ async function handleCsvFile(e) {
   });
 }
 
+/* ---------- الموظفون والصلاحيات (المالك فقط) ---------- */
+const ROLE_OPTIONS = (sel) => ["editor", "viewer"].map((r) => '<option value="' + r + '"' + (r === sel ? " selected" : "") + ">" + ROLE_AR[r] + "</option>").join("");
+async function fillStaff() {
+  const box = $("#staff-list");
+  if (!box) return;
+  let list;
+  try { list = await Store.listStaff(); } catch (e) { box.innerHTML = '<p class="hint">' + esc(e.message) + "</p>"; return; }
+  if (!box.isConnected) return;
+  box.innerHTML = list.length ? list.map((s) =>
+    '<div class="booking" data-staff="' + esc(s.user_id) + '"><b>' + esc(s.name) + '</b><div class="meta" dir="ltr" style="text-align:right">' + esc(s.email) + "</div>" +
+    "<select data-role>" + ROLE_OPTIONS(s.role) + "</select>" +
+    '<div class="btnrow"><button class="btn small secondary" data-pass>تغيير كلمة السر</button><button class="btn small danger" data-remove>حذف الحساب</button></div></div>').join("")
+    : '<p class="hint">ما أضفت أحدًا بعد.</p>';
+  const act = async (body, msg) => {
+    try { await Store.staffAction(body); toast(msg); } catch (e) { toast(e.message); }
+    fillStaff();
+  };
+  $$("[data-staff]", box).forEach((el, i) => {
+    const s = list[i];
+    $("[data-role]", el).addEventListener("change", (e) => act({ action: "role", user_id: s.user_id, role: e.target.value }, "تغيّرت صلاحية " + s.name + "."));
+    $("[data-pass]", el).addEventListener("click", () => openStaffForm(s));
+    $("[data-remove]", el).addEventListener("click", (e) => {
+      if (confirm("حذف حساب " + s.name + "؟ يتوقف دخوله فورًا، والحجوزات اللي أضافها تبقى.")) busy(e.currentTarget, () => act({ action: "remove", user_id: s.user_id }, "حُذف الحساب."));
+    });
+  });
+}
+function openStaffForm(s) {
+  const modal = openModal(s ? "كلمة سر جديدة لـ" + esc(s.name) : "إضافة شخص",
+    '<form id="st-form">' + (s ? "" :
+      '<label class="f">الاسم</label><input type="text" id="st-name" required>' +
+      '<label class="f">البريد الإلكتروني</label><input type="email" id="st-email" required dir="ltr" style="text-align:left" autocomplete="off">' +
+      '<label class="f">الصلاحية</label><select id="st-role">' + ROLE_OPTIONS("editor") + "</select>" +
+      '<p class="hint"><b>موظف حجوزات:</b> يضيف ويعدّل ويلغي الحجوزات ويرسل العقود، ويشوف بيانات العملاء. ما يقدر يحذف نهائيًا ولا يغيّر الإعدادات.<br>' +
+      "<b>مشاهدة المتاح فقط:</b> يشوف التقويم متاح أو محجوز، بدون أي اسم أو رقم أو مبلغ.</p>") +
+    '<label class="f">كلمة السر (8 خانات أو أكثر)</label><input type="text" id="st-pass" required minlength="8" dir="ltr" style="text-align:left" autocomplete="off">' +
+    '<p class="hint">أرسل له كلمة السر بنفسك، ويدخل من نفس رابط التطبيق.</p>' +
+    '<div class="btnrow"><button class="btn" type="submit">حفظ</button></div></form>');
+  $("#st-form", modal).addEventListener("submit", (e) => {
+    e.preventDefault();
+    busy($("button[type=submit]", modal), async () => {
+      const password = $("#st-pass", modal).value;
+      try {
+        await Store.staffAction(s ? { action: "password", user_id: s.user_id, password } :
+          { action: "create", name: $("#st-name", modal).value.trim(), email: $("#st-email", modal).value.trim(), role: $("#st-role", modal).value, password });
+        toast(s ? "تغيّرت كلمة السر." : "أُضيف الحساب، ويقدر يدخل الآن.");
+        closeModal(); fillStaff();
+      } catch (err) { toast(err.message); }
+    });
+  });
+}
+
 /* ---------- الإعدادات ---------- */
 function renderSettings() {
   const s = state.settings;
   renderShell(
+    '<div class="card"><h2>الموظفون والصلاحيات</h2><div id="staff-list"><p class="hint">جارٍ التحميل…</p></div>' +
+    '<div class="btnrow"><button class="btn" id="st-add">+ إضافة شخص</button></div></div>' +
     '<div class="card"><h2>إعدادات العقد والتشغيل</h2>' +
     '<div class="grid cols2"><div><label class="f">وقت الدخول</label><input type="text" id="s-checkin" dir="ltr" style="text-align:left" value="' + esc(s.checkin_time) + '"><p class="hint">بصيغة 24 ساعة، مثال 15:00</p></div>' +
     '<div><label class="f">وقت الخروج</label><input type="text" id="s-checkout" dir="ltr" style="text-align:left" value="' + esc(s.checkout_time) + '"><p class="hint">مثال 03:00 فجر اليوم التالي</p></div></div>' +
@@ -1198,6 +1394,8 @@ function renderSettings() {
         '<p class="hint">الخطوات بالتفصيل في ملف README داخل المستودع. مفتاح anon عام والحماية من سياسات RLS، ولا تضع مفتاح service_role أبدًا.</p>') +
     "</div>"
   );
+  $("#st-add").addEventListener("click", () => openStaffForm(null));
+  fillStaff();
   $("#s-save").addEventListener("click", async () => {
     const next = {
       terms_ar: $("#s-terms-ar").value,
@@ -1214,7 +1412,7 @@ function renderSettings() {
     } catch (e) { toast(e.message); }
   });
   const lo = $("#s-logout");
-  if (lo) lo.addEventListener("click", () => { Supa.logout(); state.user = null; render(); });
+  if (lo) lo.addEventListener("click", logout);
 }
 
 /* ---------- صفحة الزبون (رابط العقد) ---------- */
@@ -1236,13 +1434,19 @@ async function renderGuest(token) {
     (already
       ? '<div class="banner ok">✅ عقدك موقّع وحجزك <b>مؤكد</b>. أهلًا وسهلًا بك في كنف.</div>'
       : '<div class="banner">يسعدنا استضافتكم دائمًا 🌿 راجع عقدك ووقّع أسفله، وبمجرد توقيعك يصير حجزك <b>مؤكدًا</b>.</div>') +
+    (already ? '<div class="btnrow"><button class="btn" id="g-pdf" style="flex:1">تحميل العقد PDF</button></div>' : "") +
     contractHtml(c) +
     (already ? "" :
       '<div class="card"><h2>التوقيع</h2>' + signaturePadHtml() +
       '<label class="checkline"><input type="checkbox" id="g-accept"><span>أقر بأنني قرأت العقد وشروطه وأحكامه وأوافق عليها.</span></label>' +
       '<div class="btnrow"><button class="btn" id="g-sign">توقيع وتأكيد الحجز</button></div></div>') +
     "</main>";
-  if (already) return;
+  if (already) {
+    $("#g-pdf").addEventListener("click", (e) => busy(e.currentTarget, async () => {
+      try { await downloadContract(c); } catch (err) { toast("تعذّر تجهيز الملف، أعد المحاولة."); }
+    }));
+    return;
+  }
   const padCtl = initSignaturePad(document);
   $("#g-sign").addEventListener("click", async () => {
     if (!padCtl.isDirty()) { toast("وقّع أولًا في المربع."); return; }
@@ -1265,22 +1469,36 @@ function renderLogin() {
   $("#app").innerHTML =
     '<main class="wrap" style="max-width:460px;padding-top:8vh"><div class="card" style="text-align:center">' +
     '<div style="display:flex;justify-content:center">' + logoHtml() + "</div>" +
-    "<h2>منتجع كنف</h2><p class='hint'>دخول المالك لإدارة الحجوزات</p>" +
+    "<h2>منتجع كنف</h2><p class='hint'>تسجيل الدخول لإدارة الحجوزات</p>" +
     '<form id="login-form" style="text-align:right">' +
     '<label class="f">البريد الإلكتروني</label><input type="email" id="l-email" required dir="ltr" style="text-align:left" autocomplete="username">' +
     '<label class="f">كلمة السر</label><input type="password" id="l-pass" required dir="ltr" style="text-align:left" autocomplete="current-password">' +
     '<div class="btnrow"><button class="btn" type="submit" style="flex:1">دخول</button></div></form></div></main>';
   $("#login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    try {
-      state.user = await Supa.login($("#l-email").value.trim(), $("#l-pass").value);
-      await loadData();
-      render();
-    } catch (err) { toast(err.message); }
+    await busy($("#login-form button"), async () => {
+      try {
+        const user = await Supa.login($("#l-email").value.trim(), $("#l-pass").value);
+        await enter();
+        state.user = user;
+      } catch (err) { toast(err.message); }
+    });
+    if (state.user) render();
   });
 }
 
 /* ---------- الإقلاع ---------- */
+function logout() { Supa.logout(); location.reload(); }
+// نعرف الصلاحية أولًا ثم نحمّل ما يخصها فقط
+async function enter() {
+  state.role = await Store.role();
+  if (state.role) { state.tab = firstTab(); await loadData(); }
+}
+function renderNoAccess() {
+  $("#app").innerHTML = '<main class="wrap"><div class="card" style="text-align:center"><h2>حسابك بدون صلاحية</h2>' +
+    '<p class="hint">اطلب من مالك المنتجع يضيفك من الإعدادات ← الموظفون.</p><button class="btn" id="na-out">تسجيل الخروج</button></div></main>';
+  $("#na-out").addEventListener("click", logout);
+}
 async function loadData() { applyData(await Store.loadAll()); }
 function applyData(data) {
   state.bookings = (data.bookings || []).map((b) => Object.assign({}, b, { _exists: true }));
@@ -1288,7 +1506,7 @@ function applyData(data) {
   state.settings = data.settings;
 }
 /* تحديث تلقائي: يجلب التواقيع الجديدة دون لمس نموذج مفتوح */
-let syncing = false;
+let syncing = false, lastRaw = "";
 function isBusy() {
   return document.hidden || !!$("#modal-bg") || state.tab === "settings" || state.tab === "more" ||
     /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "");
@@ -1297,13 +1515,17 @@ async function sync() {
   if (syncing || isBusy() || (SUPA_ON && !state.user)) return;
   syncing = true;
   try {
+    const role = await Store.role();
+    if (role !== state.role) { location.reload(); return; } // غيّر المالك الصلاحية
+    if (!role) return;
     const data = await Store.loadAll();
     if (isBusy()) return;
-    const unsigned = new Set(state.bookings.filter((b) => !b.signature).map((b) => b.id));
-    const before = JSON.stringify([state.bookings, state.blocks, state.settings]);
+    const raw = JSON.stringify(data);
+    if (raw === lastRaw) return;
+    const unsigned = new Set(state.bookings.filter((b) => !b.signed_at).map((b) => b.id));
     applyData(data);
-    if (JSON.stringify([state.bookings, state.blocks, state.settings]) === before) return;
-    const signed = state.bookings.filter((b) => b.signature && unsigned.has(b.id));
+    lastRaw = raw;
+    const signed = state.bookings.filter((b) => b.signed_at && unsigned.has(b.id));
     const y = scrollY;
     render();
     scrollTo(0, y);
@@ -1324,6 +1546,8 @@ function renderOffline() {
 }
 function render() {
   if (SUPA_ON && !state.user) { renderLogin(); return; }
+  if (!state.role) { renderNoAccess(); return; }
+  if (!myTabs().some((t) => t.id === state.tab)) state.tab = firstTab();
   if (state.tab === "home") renderHome();
   else if (state.tab === "calendar") renderCalendar();
   else if (state.tab === "bookings") renderBookings();
@@ -1332,7 +1556,8 @@ function render() {
 }
 async function boot() {
   if ("serviceWorker" in navigator) {
-    try { const reg = await navigator.serviceWorker.register("sw.js"); reg.update(); } catch (e) {}
+    // بدون انتظار حتى لا يتأخر فتح التطبيق
+    navigator.serviceWorker.register("sw.js").then((reg) => reg.update()).catch(() => {});
   }
   const token = new URLSearchParams(location.search).get("sign");
   if (token) { renderGuest(token); return; }
@@ -1340,14 +1565,15 @@ async function boot() {
     const sess = Supa.session();
     if (sess && sess.user) {
       state.user = sess.user;
-      try { await loadData(); }
+      $("#app").innerHTML = '<main class="wrap"><div class="empty">جارٍ التحميل…</div></main>';
+      try { await enter(); }
       catch (e) {
         if (Supa.session()) { renderOffline(); return; }
         state.user = null;
       }
     }
   } else {
-    await loadData();
+    await enter();
   }
   render();
   startSync();

@@ -144,3 +144,26 @@ table.plain{width:100%;border-collapse:collapse;font-size:13.5px}
 table.plain th,table.plain td{border:1px solid var(--line);padding:7px 8px;text-align:right;background:#fff}
 table.plain th{background:var(--cream2)}
 .scrollx{overflow-x:auto}
+
+/* رجوع ثابت أعلى النوافذ */
+.modal{padding-top:0}
+.modal-head{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;background:var(--cream);margin:0 -16px 6px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.modal-head b{font-size:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.modal-head .btn{flex:0 0 auto;min-height:44px}
+body.no-scroll{overflow:hidden}
+.modal{overscroll-behavior:contain}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:12px 0}
+.actions .btn{padding:11px 8px}
+details.more summary{cursor:pointer;font-weight:700;min-height:28px}
+/* الرئيسية */
+.sec{font-size:16px;margin:18px 2px 8px}
+.home-actions{display:grid;grid-template-columns:3fr 2fr;gap:9px;margin-top:14px}
+.home-actions .btn{padding:13px 8px;min-height:54px}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.unit-tile{margin:0;display:flex;flex-direction:column;gap:6px;text-align:right;color:var(--ink);padding:14px;min-width:0}
+.tile-top{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.tile-top b{font-size:17px}
+.tile-name{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button.stat{color:var(--ink);width:100%}
+button.stat.attention{background:var(--warn-bg);border-color:#e5cf9e}
+.cal-head .btn{white-space:nowrap;padding:7px 10px}

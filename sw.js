@@ -1,12 +1,14 @@
 /* كنف PWA — service worker
    يخزّن هيكل التطبيق للعمل دون اتصال، ويحدّثه عند توفر نسخة جديدة.
    طلبات قاعدة البيانات (Supabase) لا تُخزَّن أبدًا. */
-const CACHE = "knf-v11";
+const CACHE = "knf-v12";
 const SHELL = [
   ".",
   "index.html",
   "styles.css",
   "app.js",
+  "parse.js",
+  "pdf.js",
   "config.js",
   "manifest.webmanifest",
   "icons/icon-192-v2.png",
@@ -33,15 +35,16 @@ self.addEventListener("fetch", (e) => {
   // لا تخزين لأي طلب خارجي (قاعدة البيانات، واتساب، خطوط…)
   if (url.origin !== self.location.origin) return;
   // الشبكة أولًا دائمًا حتى تصل التحديثات فورًا، والتخزين للعمل دون اتصال فقط
-  e.respondWith(
-    fetch(e.request)
+  // شبكة ضعيفة: بعد 4 ثوانٍ نفتح النسخة المحفوظة بدل ما يعلّق التطبيق
+  const cached = () => caches.match(e.request, { ignoreSearch: true });
+  const net = fetch(e.request)
       .then((res) => {
         if (res.ok) {
           const copy = res.clone();
           caches.open(CACHE).then((c) => c.put(e.request, copy));
         }
         return res;
-      })
-      .catch(() => caches.match(e.request, { ignoreSearch: true }))
-  );
+      });
+  const slow = new Promise((ok) => setTimeout(ok, 4000)).then(cached).then((hit) => hit || net);
+  e.respondWith(Promise.race([net, slow]).catch(cached));
 });
