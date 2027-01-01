@@ -97,6 +97,8 @@ async function busy(btn, fn) {
   try { return await fn(); } finally { btn.disabled = false; btn.innerHTML = old; }
 }
 const GREG = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+const MON_FMT = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { month: "long" });
+const DAY_FMT = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { weekday: "long" });
 const MONTH_FMT = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { month: "long", year: "numeric" });
 const MONTH_NAME = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { month: "long" });
 let HIJRI_FMT = null;
@@ -633,8 +635,9 @@ const FILTERS = {
 function renderHome() {
   const today = opDay();
   const active = state.bookings.filter((b) => b.status !== "cancelled");
-  const upcoming = active.filter((b) => b.checkout > today)
-    .sort((a, b) => a.checkin.localeCompare(b.checkin)).slice(0, 6);
+  // ضيوف اليوم ظاهرون في «الوضع الآن»
+  const upcoming = active.filter((b) => b.checkin > today)
+    .sort((a, b) => a.checkin.localeCompare(b.checkin)).slice(0, 8);
   const unitCard = (unit) => {
     const st = dayStatus(unit, today);
     const next = active.filter((b) => b.unit === unit && b.checkin > today).sort((a, b) => a.checkin.localeCompare(b.checkin))[0];
@@ -644,17 +647,21 @@ function renderHome() {
       "<span class='tile-name'>" + (st.booking ? esc(st.booking.guest_name) : st.kind === "closed" ? esc(st.block.reason || "مغلق") : "فاضي اليوم") + "</span>" +
       '<span class="hint">' + (next ? "القادم: " + esc(fmtGreg(next.checkin).replace(/ \d{4}$/, "")) : "لا يوجد حجز قادم") + "</span></button>";
   };
-  const stat = (k, icon) => {
-    const n = active.filter((b) => FILTERS[k][1](b, today)).length;
-    return '<button class="stat' + (n && k === "sign" ? " attention" : "") + '" data-stat="' + k + '"><b>' + n + "</b><span>" + icon + " " + FILTERS[k][0] + "</span></button>";
+  const unsigned = active.filter((b) => FILTERS.sign[1](b, today)).length;
+  const upRow = (b) => {
+    const d = parseDate(b.checkin), left = Math.round((d - parseDate(today)) / 86400000);
+    const when = left === 1 ? "بكرة" : left === 2 ? "بعد بكرة" : left <= 10 ? "بعد " + left + " أيام" : "بعد " + left + " يوم";
+    return '<button class="up-row" data-open-booking="' + b.id + '"><span class="up-date"><b>' + d.getDate() + "</b><small>" + esc(MON_FMT.format(d)) + "</small></span>" +
+      '<span class="up-main"><b>' + esc(b.guest_name) + '</b><small>كنف ' + b.unit + " · " + esc(DAY_FMT.format(d)) + " · " + when + "</small></span>" +
+      '<span class="pill ' + b.status + '">' + (b.status === "confirmed" ? "مؤكد" : "ما وقّع") + "</span></button>";
   };
   renderShell(
     '<div class="home-actions"><button class="btn" id="qa-msg">📋 حجز من رسالة العميل</button>' +
     '<button class="btn secondary" id="qa-new">+ حجز يدوي</button></div>' +
     '<h2 class="sec">الوضع الآن</h2><div class="tiles">' + UNITS.map(unitCard).join("") + "</div>" +
-    '<h2 class="sec">اليوم والمتابعة</h2><div class="grid cols3">' + stat("in", "🔑") + stat("out", "🌙") + stat("sign", "✍️") + "</div>" +
+    '<button class="sign-row' + (unsigned ? " attention" : "") + '" data-stat="sign"><span>✍️ بانتظار التوقيع</span><b>' + unsigned + "</b></button>" +
     '<div class="card"><h2>الحجوزات القادمة</h2>' +
-    (upcoming.length ? upcoming.map((b) => bookingCard(b, true)).join("") + '<div class="btnrow"><button class="btn ghost" id="qa-all">عرض كل الحجوزات</button></div>' :
+    (upcoming.length ? '<div class="up-list">' + upcoming.map(upRow).join("") + '</div>' + '<div class="btnrow"><button class="btn ghost" id="qa-all">عرض كل الحجوزات</button></div>' :
       '<div class="empty">لا حجوزات قادمة بعد.<br>اضغط «حجز من رسالة العميل» للبدء.</div>') +
     "</div>"
   );
@@ -890,6 +897,24 @@ window.addEventListener("popstate", () => {
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") requestClose(); });
 
+/* خانة التاريخ تعرض يوم/شهر/سنة دائمًا؛ المتصفح وحده يقلبها شهر/يوم إذا لغة الجهاز إنجليزية */
+function dateField(id, value) {
+  return '<span class="date-box"><input type="date" id="' + id + '" required value="' + esc(value) + '"><span class="date-show" dir="ltr" aria-hidden="true"></span></span>';
+}
+function bindDateFields(root) {
+  $$(".date-box", root).forEach((box) => {
+    const input = $("input", box), show = $(".date-show", box);
+    const paint = () => {
+      const p = input.value.split("-").map(Number);
+      show.textContent = input.value ? p[2] + " / " + p[1] + " / " + p[0] : "يوم / شهر / سنة";
+      show.classList.toggle("empty", !input.value);
+    };
+    input.addEventListener("input", paint);
+    input.addEventListener("change", paint);
+    input.addEventListener("click", () => { try { input.showPicker(); } catch (e) { /* المتصفح يفتحه بنفسه */ } });
+    paint();
+  });
+}
 function openBookingForm(existing, preset, msg) {
   preset = preset || {};
   const b = existing || Object.assign({
@@ -897,7 +922,7 @@ function openBookingForm(existing, preset, msg) {
     national_id: "", source: "واتساب", checkin: todayISO(), nights: 1,
     total: "", deposit_rule: "half", is_eid: false, deposit: 0, paid: "",
     security_deposit: state.settings.default_security, status: "pending", notes: ""
-  }, preset);
+  }, msg ? { checkin: "" } : null, preset);
   const nights = existing ? nightsOf(b) : b.nights;
   const names = (l) => l.map((k) => FIELD_AR[k]).filter(Boolean).join("، ");
   const modal = openModal(existing ? "تعديل الحجز" : "حجز جديد",
@@ -913,8 +938,8 @@ function openBookingForm(existing, preset, msg) {
     '<div><label class="f">الهوية</label><input type="text" id="f-id" inputmode="numeric" placeholder="10 أرقام" value="' + esc(b.national_id || "") + '"></div></div>' +
     '<label class="f">مصدر الحجز</label><select id="f-source">' +
     SOURCES.map((s) => '<option ' + (b.source === s ? "selected" : "") + ">" + s + "</option>").join("") + "</select>" +
-    '<div class="grid cols2"><div><label class="f">تاريخ الدخول *</label><input type="date" id="f-checkin" required value="' + b.checkin + '">' +
-    '<p class="hint">الدخول ' + fmtTime(state.settings.checkin_time) + '</p></div>' +
+    '<div class="grid cols2"><div><label class="f">تاريخ الدخول *</label>' + dateField("f-checkin", b.checkin) +
+    '<p class="date-say" id="f-checkin-say"></p></div>' +
     '<div><label class="f">عدد الليالي</label><input type="number" id="f-nights" min="1" max="60" value="' + nights + '">' +
     '<p class="hint" id="f-checkout-hint"></p></div></div>' +
     '<div class="grid cols2"><div><label class="f">إجمالي الحجز (ريال) *</label><input type="number" id="f-total" min="0" step="any" required value="' + esc(b.total) + '"></div>' +
@@ -927,6 +952,7 @@ function openBookingForm(existing, preset, msg) {
     existing ? () => openBookingDetail(b.id) : msg ? () => openMessageForm(msg.message) : null
   );
   if (msg) modal._dirty = true;
+  bindDateFields(modal);
   bindNewBookingTabs(modal);
   let unit = b.unit;
   $$("#f-unit button", modal).forEach((btn) => btn.addEventListener("click", () => {
@@ -939,7 +965,10 @@ function openBookingForm(existing, preset, msg) {
     $("#f-remaining").textContent = total ? "المتبقي بعد المدفوع: " + money(Math.max(0, total - paid)) : "";
     const ci = $("#f-checkin").value;
     const n = Math.max(1, Number($("#f-nights").value) || 1);
-    if (ci) $("#f-checkout-hint").textContent = "الخروج: " + fmtGreg(addDays(ci, n)) + " " + fmtTime(state.settings.checkout_time);
+    const d = ci ? parseDate(ci) : null, past = d && !existing && ci < opDay();
+    $("#f-checkin-say").textContent = !d ? "⚠️ حدد تاريخ الدخول" : (past ? "⚠️ تاريخ فات: " : "") + fmtGreg(ci) + " (" + d.getDate() + "/" + (d.getMonth() + 1) + ") " + fmtTime(state.settings.checkin_time);
+    $("#f-checkin-say").classList.toggle("bad", !d || !!past);
+    $("#f-checkout-hint").textContent = !ci ? "" : "الخروج: " + fmtGreg(addDays(ci, n)) + " " + fmtTime(state.settings.checkout_time);
   };
   ["f-total", "f-paid", "f-checkin", "f-nights"].forEach((id) =>
     $("#" + id, modal).addEventListener("input", recalc));
@@ -1192,8 +1221,8 @@ function openBlockForm() {
   const modal = openModal("إغلاق أيام (صيانة / استخدام خاص)",
     '<form id="bl-form"><label class="f">الوحدة</label><select id="bl-unit">' +
     UNITS.map((u) => '<option value="' + u + '">كنف ' + u + "</option>").join("") + "</select>" +
-    '<div class="grid cols2"><div><label class="f">من تاريخ</label><input type="date" id="bl-from" required value="' + todayISO() + '"></div>' +
-    '<div><label class="f">إلى تاريخ (يوم الفتح)</label><input type="date" id="bl-to" required value="' + addDays(todayISO(), 1) + '"></div></div>' +
+    '<div class="grid cols2"><div><label class="f">من تاريخ</label>' + dateField("bl-from", todayISO()) + "</div>" +
+    '<div><label class="f">إلى تاريخ (يوم الفتح)</label>' + dateField("bl-to", addDays(todayISO(), 1)) + "</div></div>" +
     '<p class="hint">مثال: إغلاق يوم واحد بتاريخ 10 يعني من 10 إلى 11.</p>' +
     '<label class="f">السبب</label><input type="text" id="bl-reason" placeholder="صيانة، استخدام خاص…">' +
     '<div class="btnrow"><button class="btn" type="submit">إغلاق</button>' +
@@ -1206,6 +1235,7 @@ function openBlockForm() {
           '<button class="btn small danger" data-del-block="' + bl.id + '">فتح</button></div></div>').join("")
       : "")
   );
+  bindDateFields(modal);
   $("#bl-cancel", modal).addEventListener("click", requestClose);
   $$("[data-del-block]", modal).forEach((btn) => btn.addEventListener("click", async () => {
     try {
