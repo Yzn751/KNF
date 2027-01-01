@@ -1478,12 +1478,62 @@ function openStaffForm(s) {
   });
 }
 
+/* ---------- حفظ العقود الموقّعة في جوجل درايف (المالك فقط) ---------- */
+async function fillDrive() {
+  const box = $("#drive-box");
+  if (!box) return;
+  let s;
+  try { s = await Supa.req("/rest/v1/rpc/drive_status", { method: "POST", body: {} }); } catch (e) { box.innerHTML = '<p class="hint">' + esc(e.message) + "</p>"; return; }
+  if (!box.isConnected || !s) return;
+  const seen = s.last_seen ? new Date(s.last_seen) : null;
+  const late = seen && Date.now() - seen > 3600000;
+  const at = seen ? esc(seen.toLocaleString("ar-SA-u-ca-gregory-nu-latn", { day: "numeric", month: "long", hour: "numeric", minute: "2-digit" })) : "";
+  box.innerHTML = '<p class="hint">كل عقد يوقّعه الزبون ينحفظ PDF في مجلد «عقود كنف» خلال دقائق.</p>' +
+    (!s.linked ? "" : !seen ? '<div class="banner">⏳ الكود جاهز، باقي تشغّله في حساب جوجل.</div>'
+      : late ? '<div class="banner">⚠️ الحفظ متوقف. آخر اتصال: ' + at + ". اربط من جديد.</div>"
+      : '<div class="banner ok">✅ الحفظ شغّال. آخر اتصال: ' + at + "</div>") +
+    (s.linked ? '<p class="hint">محفوظ: <b>' + Number(s.saved) + "</b> · بانتظار الحفظ: <b>" + Number(s.waiting) + "</b></p>" : "") +
+    '<div class="btnrow"><button class="btn' + (s.linked ? " secondary" : "") + '" id="dr-link">' + (s.linked ? "ربط من جديد" : "ربط جوجل درايف") + "</button>" +
+    (s.linked ? '<button class="btn danger" id="dr-off">إيقاف</button>' : "") + "</div>";
+  $("#dr-link").addEventListener("click", (e) => {
+    if (s.linked && !confirm("الكود القديم يتوقف، ولازم تلصق الكود الجديد في جوجل. متابعة؟")) return;
+    busy(e.currentTarget, linkDrive);
+  });
+  if (s.linked) $("#dr-off").addEventListener("click", (e) => {
+    if (!confirm("يتوقف حفظ العقود الجديدة في درايف. الملفات المحفوظة تبقى. متابعة؟")) return;
+    busy(e.currentTarget, async () => {
+      try { await Supa.req("/rest/v1/rpc/link_drive", { method: "POST", body: { p_hash: null } }); toast("توقف الحفظ في درايف."); } catch (err) { toast(err.message); }
+      fillDrive();
+    });
+  });
+}
+async function linkDrive() {
+  const key = newToken(); // يبقى في كود المالك فقط، ونحفظ بصمته
+  try { await Supa.req("/rest/v1/rpc/link_drive", { method: "POST", body: { p_hash: await sha256hex(key) } }); } catch (e) { toast(e.message); return; }
+  const code = KnfDrive.script(CFG.supabaseUrl.replace(/\/$/, "") + "/functions/v1/drive-archive", key);
+  const modal = openModal("ربط جوجل درايف", '<div class="banner">سوّها من الكمبيوتر أسهل، وبحساب جوجل اللي فيه مجلد كنف.</div><ol class="steps">' +
+    "<li>اضغط <b>نسخ الكود</b> تحت.</li>" +
+    '<li>افتح <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com</a> وسجّل دخولك.</li>' +
+    "<li>امسح المكتوب هناك، والصق الكود، واضغط حفظ 💾.</li>" +
+    "<li>من القائمة فوق اختر <b>start</b> واضغط <b>Run</b> (تشغيل).</li>" +
+    "<li>اضغط <b>Review permissions</b> واختر حسابك. إذا طلع تنبيه أن التطبيق غير موثّق: <b>Advanced</b> ثم <b>Go to … (unsafe)</b> ثم <b>Allow</b>. التنبيه طبيعي لأن الكود خاص فيك.</li></ol>" +
+    '<div class="btnrow"><button class="btn" type="button" id="dr-copy">نسخ الكود</button></div>' +
+    '<textarea id="dr-code" readonly dir="ltr" style="min-height:120px;text-align:left;font-size:12px"></textarea>' +
+    '<p class="hint">⚠️ الكود فيه مفتاح خاص بعقودك، لا ترسله لأحد. يظهر مرة واحدة، وإذا ضاع اربط من جديد.</p>', () => fillDrive());
+  const area = $("#dr-code", modal);
+  area.value = code;
+  $("#dr-copy", modal).addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(code); toast("نُسخ الكود."); } catch (e) { area.focus(); area.select(); toast("انسخ الكود من المربع."); }
+  });
+}
+
 /* ---------- الإعدادات ---------- */
 function renderSettings() {
   const s = state.settings;
   renderShell(
     '<div class="card"><h2>الموظفون والصلاحيات</h2><div id="staff-list"><p class="hint">جارٍ التحميل…</p></div>' +
     '<div class="btnrow"><button class="btn" id="st-add">+ إضافة شخص</button></div></div>' +
+    (SUPA_ON ? '<div class="card"><h2>حفظ العقود في جوجل درايف</h2><div id="drive-box"><p class="hint">جارٍ التحميل…</p></div></div>' : "") +
     '<div class="card"><h2>إعدادات العقد والتشغيل</h2>' +
     '<div class="grid cols2"><div><label class="f">وقت الدخول</label><input type="text" id="s-checkin" dir="ltr" style="text-align:left" value="' + esc(s.checkin_time) + '"><p class="hint">بصيغة 24 ساعة، مثال 15:00</p></div>' +
     '<div><label class="f">وقت الخروج</label><input type="text" id="s-checkout" dir="ltr" style="text-align:left" value="' + esc(s.checkout_time) + '"><p class="hint">مثال 03:00 فجر اليوم التالي</p></div></div>' +
@@ -1506,6 +1556,7 @@ function renderSettings() {
     "</div>"
   );
   $("#st-add").addEventListener("click", () => openStaffForm(null));
+  if (SUPA_ON) fillDrive();
   fillStaff();
   $("#s-save").addEventListener("click", async () => {
     const next = {
