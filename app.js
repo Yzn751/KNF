@@ -683,7 +683,7 @@ function renderHome() {
       (st.kind === "free" ? "متاح" : st.kind === "closed" ? "مغلق" : st.kind === "confirmed" ? "محجوز" : "معلّق") + "</span></span>" +
       "<span class='tile-name'>" + (st.booking ? esc(st.booking.guest_name) : st.kind === "closed" ? esc(st.block.reason || "مغلق") : "فاضي اليوم") + "</span>" +
       (st.booking && remainingOf(st.booking) ? '<span class="due">باقي على العميل:<br>' + money(remainingOf(st.booking)) + "</span>" : "") +
-      '<span class="hint">' + (next ? "الحجز القادم:<br>" + esc(fmtGreg(next.checkin).replace(/ \d{4}$/, "")) : "لا يوجد حجز قادم") + "</span></button>";
+      '<span class="hint next">' + (next ? "الحجز القادم: " + parseDate(next.checkin).getDate() + " " + esc(MON_FMT.format(parseDate(next.checkin))) : "لا يوجد حجز قادم") + "</span></button>";
   };
   const unsigned = active.filter((b) => FILTERS.sign[1](b, today)).length;
   const upRow = (b) => {
