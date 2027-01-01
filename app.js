@@ -357,7 +357,7 @@ function translateDbError(msg) {
   return m;
 }
 
-const BOOKING_COLS = "id,unit,guest_name,phone,nationality,national_id,source,checkin,checkout,total,deposit,deposit_rule,is_eid,paid,security_deposit,status,signed_at,sign_method,signed_terms,notes,created_at,sign_token,token_hash";
+const BOOKING_COLS = "id,unit,guest_name,phone,nationality,national_id,source,checkin,checkout,total,deposit,deposit_rule,is_eid,paid,security_deposit,status,signed_at,sign_method,signed_terms,notes,created_at,sign_token,token_hash,contract_sent_at";
 const SupaStore = {
   async role() { return Supa.req("/rest/v1/rpc/my_role", { method: "POST", body: {} }); },
   async signatureOf(b) {
@@ -597,12 +597,18 @@ async function persistToken(b, token) {
   await updateBooking(b, { sign_token: token, token_hash: await sha256hex(token) });
 }
 function openUrl(url) { if (!window.open(url, "_blank")) location.href = url; }
+// وقت إرسال العقد: منه يُحسب تنبيه «ما وقّع خلال 12 ساعة»
+async function markSent(b) {
+  if (b.status === "pending" && !b.signed_at) await updateBooking(b, { contract_sent_at: new Date().toISOString() });
+}
 async function sendWhatsApp(id) {
   const b = state.bookings.find((x) => x.id === id);
   if (!b) return;
   try {
     const token = await ensureToken(b);
-    if (token) openWhatsApp(whatsappLink(b, token));
+    if (!token) return;
+    openWhatsApp(whatsappLink(b, token));
+    await markSent(b);
   } catch (e) { toast(e.message); }
 }
 
@@ -1112,7 +1118,8 @@ async function openBookingDetail(id) {
   bindWaSwitch(modal);
   on("#d-copy", async () => {
     try { await navigator.clipboard.writeText(signLink(token)); toast("نُسخ رابط العقد."); }
-    catch (e) { toast("تعذّر النسخ، انسخه يدويًا من الأعلى."); }
+    catch (e) { toast("تعذّر النسخ، انسخه يدويًا من الأعلى."); return; }
+    markSent(b).catch(() => {});
   });
   on("#d-regen", async () => {
     if (!confirm("إصدار رابط جديد يلغي الرابط القديم فورًا. متابعة؟")) return;
@@ -1273,6 +1280,7 @@ function renderMore() {
   renderShell(
     (state.user ? '<div class="card"><h2>حسابي</h2><p class="hint">' + esc(state.user.email || "") + "<br>الصلاحية: <b>" + ROLE_AR[state.role] +
       '</b></p><div class="btnrow"><button class="btn danger small" id="m-logout">تسجيل الخروج</button></div></div>' : "") +
+    pushCard() +
     (canEdit() ? '<div class="card"><h2>إرسال العقود</h2>' + waSwitch() +
       '<p class="hint">الاختيار لهذا الجهاز فقط. على الكمبيوتر ينفتح واتساب بالحساب المربوط عندك.</p></div>' : "") +
     (isOwner() ? '<div class="card"><h2>إغلاق أيام للصيانة</h2>' +
@@ -1508,6 +1516,81 @@ function openStaffForm(s) {
   });
 }
 
+/* ---------- الإشعارات ---------- */
+const PUSH_KINDS = [["signed", "✍️ العميل وقّع العقد"], ["unsigned", "⏰ العميل ما وقّع خلال 12 ساعة"], ["arrivals", "🔑 دخول بكرة (كل يوم 6 مساءً)"], ["new", "➕ حجز جديد من موظف"]];
+const pushRpc = (name, body) => Supa.req("/rest/v1/rpc/" + name, { method: "POST", body: body || {} });
+const pushCard = () => (!SUPA_ON || !canEdit() ? "" : '<div class="card"><h2>الإشعارات</h2><div id="push-box"><p class="hint">جارٍ التحميل…</p></div></div>');
+async function pushSub() {
+  const reg = await navigator.serviceWorker.ready;
+  return reg.pushManager.getSubscription();
+}
+function pushSave(sub, kinds) {
+  const k = sub.toJSON().keys;
+  return pushRpc("push_subscribe", { p_endpoint: sub.endpoint, p_p256dh: k.p256dh, p_auth: k.auth, p_kinds: kinds });
+}
+async function fillPush() {
+  const box = $("#push-box");
+  if (!box) return;
+  const say = (html) => { if (box.isConnected) box.innerHTML = html; };
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+    say(/iphone|ipad|ipod/i.test(navigator.userAgent)
+      ? '<p class="hint">على الآيفون: أضف التطبيق للشاشة الرئيسية (من Safari: مشاركة ⬆️ ثم إضافة إلى الشاشة الرئيسية)، وافتحه من الأيقونة، وارجع هنا. يحتاج iOS 16.4 أو أحدث.</p>'
+      : '<p class="hint">هذا المتصفح ما يدعم الإشعارات. افتح التطبيق من Chrome.</p>');
+    return;
+  }
+  if (Notification.permission === "denied") {
+    say('<div class="banner">الإشعارات مرفوضة على هذا الجهاز. اسمح بها من إعدادات الجوال أو المتصفح لتطبيق كنف، ثم ارجع هنا.</div>');
+    return;
+  }
+  let sub, st;
+  try { sub = await pushSub(); st = await pushRpc("push_state", { p_endpoint: sub ? sub.endpoint : null }); } catch (e) { say('<p class="hint">' + esc(e.message) + "</p>"); return; }
+  if (!st || !st.key) { say('<p class="hint">الإشعارات غير جاهزة الآن، جرّب بعد دقائق.</p>'); return; }
+  const on = !!(sub && st.kinds), kinds = on ? st.kinds : PUSH_KINDS.map((k) => k[0]);
+  say((on ? '<div class="banner ok">✅ الإشعارات شغّالة على هذا الجهاز.</div>' : '<p class="hint">توصلك على هذا الجهاز حتى لو التطبيق مقفل. فعّلها على كل جوال لحاله.</p>') +
+    PUSH_KINDS.map(([k, l]) => '<label class="check"><input type="checkbox" value="' + k + '"' + (kinds.includes(k) ? " checked" : "") + "> " + l + "</label>").join("") +
+    '<div class="btnrow">' + (on ? '<button class="btn secondary" id="ps-test">تجربة إشعار</button><button class="btn danger" id="ps-off">إيقاف</button>'
+      : '<button class="btn" id="ps-on">🔔 تفعيل الإشعارات</button>') + "</div>");
+  if (!box.isConnected) return;
+  const picked = () => $$("input:checked", box).map((i) => i.value);
+  const click = (sel, fn) => { const el = $(sel, box); if (el) el.addEventListener("click", () => busy(el, async () => { try { await fn(); } catch (e) { toast(e.message); } })); };
+  click("#ps-on", async () => {
+    const want = picked();
+    if (await Notification.requestPermission() !== "granted") { toast("لازم توافق على الإشعارات."); return fillPush(); }
+    const reg = await navigator.serviceWorker.ready;
+    const key = Uint8Array.from(atob(st.key.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    let s;
+    try { s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }); }
+    catch (e) { // اشتراك قديم بمفتاح آخر
+      const old = await reg.pushManager.getSubscription();
+      if (!old) throw new Error("تعذّر تفعيل الإشعارات على هذا الجهاز.");
+      await old.unsubscribe();
+      s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    }
+    await pushSave(s, want);
+    await pushRpc("push_test", { p_endpoint: s.endpoint });
+    toast("تفعّلت. بيوصلك إشعار تجربة الآن.");
+    return fillPush();
+  });
+  click("#ps-test", async () => { await pushRpc("push_test", { p_endpoint: sub.endpoint }); toast("أرسلنا إشعار تجربة."); });
+  click("#ps-off", async () => { await pushOff(); toast("توقفت الإشعارات على هذا الجهاز."); return fillPush(); });
+  if (on) $$("input", box).forEach((i) => i.addEventListener("change", async () => {
+    try { await pushSave(sub, picked()); toast("تم الحفظ."); } catch (e) { toast(e.message); fillPush(); }
+  }));
+}
+async function pushOff() {
+  const sub = await pushSub();
+  if (!sub) return;
+  await pushRpc("push_unsubscribe", { p_endpoint: sub.endpoint });
+  await sub.unsubscribe();
+}
+// فتح الحجز من الإشعار
+async function openFromPush(id) {
+  if (!canEdit() || !/^[0-9a-f-]{36}$/i.test(id || "")) return;
+  if ($("#modal-bg")) return; // لا نقفل نموذجًا مفتوحًا
+  try { await loadData(); render(); } catch (e) { /* نفتح الموجود */ }
+  if (state.bookings.some((b) => b.id === id)) openBookingDetail(id);
+}
+
 /* ---------- حفظ العقود الموقّعة في جوجل درايف (المالك فقط) ---------- */
 async function fillDrive() {
   const box = $("#drive-box");
@@ -1563,6 +1646,7 @@ function renderSettings() {
   renderShell(
     '<div class="card"><h2>الموظفون والصلاحيات</h2><div id="staff-list"><p class="hint">جارٍ التحميل…</p></div>' +
     '<div class="btnrow"><button class="btn" id="st-add">+ إضافة شخص</button></div></div>' +
+    pushCard() +
     (SUPA_ON ? '<div class="card"><h2>حفظ العقود في جوجل درايف</h2><div id="drive-box"><p class="hint">جارٍ التحميل…</p></div></div>' : "") +
     '<div class="card"><h2>إعدادات العقد والتشغيل</h2>' +
     '<div class="grid cols2"><div><label class="f">وقت الدخول</label><input type="text" id="s-checkin" dir="ltr" style="text-align:left" value="' + esc(s.checkin_time) + '"><p class="hint">بصيغة 24 ساعة، مثال 15:00</p></div>' +
@@ -1679,7 +1763,11 @@ function renderLogin() {
 }
 
 /* ---------- الإقلاع ---------- */
-function logout() { Supa.logout(); location.reload(); }
+async function logout() {
+  // الجهاز ما يستقبل أسماء العملاء بعد الخروج
+  try { if ("PushManager" in window && Notification.permission === "granted") await Promise.race([pushOff(), new Promise((r) => setTimeout(r, 4000))]); } catch (e) { /* نكمل الخروج */ }
+  Supa.logout(); location.reload();
+}
 // نعرف الصلاحية أولًا ثم نحمّل ما يخصها فقط
 async function enter() {
   state.role = await Store.role();
@@ -1744,6 +1832,7 @@ function render() {
   else if (state.tab === "bookings") renderBookings();
   else if (state.tab === "more") renderMore();
   else if (state.tab === "settings") renderSettings();
+  fillPush();
 }
 async function boot() {
   if ("serviceWorker" in navigator) {
@@ -1768,5 +1857,8 @@ async function boot() {
   }
   render();
   startSync();
+  const open = new URLSearchParams(location.search).get("open");
+  if (open) { history.replaceState(history.state, "", location.pathname); openFromPush(open); }
+  if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (e) => { if (e.data && e.data.open) openFromPush(e.data.open); });
 }
 document.addEventListener("DOMContentLoaded", boot);

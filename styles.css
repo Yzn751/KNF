@@ -209,3 +209,5 @@ button.stat.attention{background:var(--warn-bg);border-color:#e5cf9e}
 .date-box input::-webkit-date-and-time-value{opacity:0}
 .date-show{position:absolute;inset:0 auto 0 14px;display:flex;align-items:center;pointer-events:none;color:var(--ink);font-weight:600}
 .date-show.empty{color:var(--muted);font-weight:400}
+.check{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);cursor:pointer}
+.check input{width:20px;height:20px;accent-color:var(--brown);flex:0 0 auto}

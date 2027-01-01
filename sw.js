@@ -1,7 +1,7 @@
 /* كنف PWA — service worker
    يخزّن هيكل التطبيق للعمل دون اتصال، ويحدّثه عند توفر نسخة جديدة.
    طلبات قاعدة البيانات (Supabase) لا تُخزَّن أبدًا. */
-const CACHE = "knf-v25";
+const CACHE = "knf-v26";
 const SHELL = [
   ".",
   "index.html",
@@ -49,4 +49,25 @@ self.addEventListener("fetch", (e) => {
       });
   const slow = new Promise((ok) => setTimeout(ok, 4000)).then(cached).then((hit) => hit || net);
   e.respondWith(Promise.race([net, slow]).catch(cached));
+});
+
+/* ---------- الإشعارات ---------- */
+self.addEventListener("push", (e) => {
+  let m = {};
+  try { m = e.data.json(); } catch (x) { /* إشعار بلا محتوى */ }
+  e.waitUntil(self.registration.showNotification(m.title || "كنف", {
+    body: m.body || "", tag: m.tag, dir: "rtl", lang: "ar",
+    icon: "icons/icon-192-v3.png", badge: "icons/icon-192-v3.png", data: { id: m.id || "" }
+  }));
+});
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const id = (e.notification.data && e.notification.data.id) || "";
+  e.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    // نتجاهل صفحة توقيع الزبون إن كانت مفتوحة
+    const win = wins.find((w) => !new URL(w.url).searchParams.has("sign"));
+    if (win) { await win.focus(); if (id) win.postMessage({ open: id }); return; }
+    await self.clients.openWindow("./" + (id ? "?open=" + encodeURIComponent(id) : ""));
+  })());
 });
