@@ -558,7 +558,7 @@ const firstTab = () => (state.role === "viewer" ? "calendar" : "home");
 // تعديلات الإعدادات ما تضيع بالغلط عند الانتقال
 let settingsDirty = false;
 const leaveSettings = () => !settingsDirty || confirm("عدّلت الإعدادات وما حفظتها. تنتقل وتتركها؟");
-function go(tab) { if (!leaveSettings()) return; settingsDirty = false; state.tab = tab; if (tab !== firstTab()) guardBack(); render(); scrollTo(0, 0); }
+function go(tab) { if (!leaveSettings()) return; settingsDirty = false; state.tab = tab; if (tab !== firstTab()) guardBack(); render(); scrollTo(0, 0); if (Date.now() - lastSync > 10000) sync(); }
 
 function logoHtml() {
   return '<div class="logo" aria-hidden="true"><img src="icons/icon-512-v3.png" alt=""></div>';
@@ -571,7 +571,8 @@ function demoBanner() {
 function renderShell(contentHtml) {
   $("#app").innerHTML =
     '<header class="topbar"><div class="brand"><h1>منتجع كنف</h1><small>إدارة الحجوزات والعقود</small></div>' + logoHtml() +
-    (canEdit() ? '<button class="btn small" data-act="new-booking">+ حجز جديد</button>' : "") + "</header>" +
+    '<div class="top-btns"><button class="btn small secondary refresh" id="refresh" aria-label="تحديث">↻</button>' +
+    (canEdit() ? '<button class="btn small" data-act="new-booking">+ حجز جديد</button>' : "") + "</div></header>" +
     '<main class="wrap">' + demoBanner() + contentHtml + "</main>" +
     '<nav class="bottomnav" style="grid-template-columns:repeat(' + myTabs().length + ',1fr)">' + myTabs().map((t) =>
       '<button data-tab="' + t.id + '" class="' + (state.tab === t.id ? "active" : "") + '">' +
@@ -581,6 +582,7 @@ function renderShell(contentHtml) {
     if (btn.dataset.tab === "calendar") state.calMonth = null; // يفتح على الشهر الحالي
     go(btn.dataset.tab);
   }));
+  $("#refresh").addEventListener("click", refreshNow);
   const nb = $('[data-act="new-booking"]');
   if (nb) nb.addEventListener("click", () => openMessageForm());
 }
@@ -1881,7 +1883,7 @@ function applyData(data) {
   state.settings = data.settings;
 }
 /* تحديث تلقائي: يجلب التواقيع الجديدة دون لمس نموذج مفتوح */
-let syncing = false, lastRaw = "";
+let syncing = false, lastRaw = "", lastSync = Date.now();
 function isBusy() {
   return document.hidden || !!$("#modal-bg") || state.tab === "settings" || state.tab === "more" ||
     /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "");
@@ -1894,6 +1896,7 @@ async function sync() {
     if (role !== state.role) { location.reload(); return; } // غيّر المالك الصلاحية
     if (!role) return;
     const data = await Store.loadAll();
+    lastSync = Date.now();
     if (isBusy()) return;
     const raw = JSON.stringify(data);
     if (raw === lastRaw) return;
@@ -1909,9 +1912,72 @@ async function sync() {
     if (SUPA_ON && !Supa.session()) { state.user = null; render(); toast("انتهت جلسة الدخول، سجّل دخولك من جديد."); }
   } finally { syncing = false; }
 }
+/* نسخة جديدة من التطبيق: نفتحها لحالها إذا ما فيه شيء مكتوب ما انحفظ */
+const MY_VERSION = Number((($('script[src*="app.js"]') || {}).src || "").split("v=")[1]) || 0;
+function canReload() {
+  return !document.hidden && !$("#modal-bg") && !settingsDirty && !(($("#csv-preview") || {}).innerHTML) &&
+    (!SUPA_ON || !!state.user) && !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "");
+}
+let checking = false;
+async function checkVersion() {
+  if (checking || document.hidden || !MY_VERSION) return false;
+  checking = true;
+  try {
+    const res = await fetch("index.html?t=" + Date.now(), { cache: "no-store" });
+    const v = Number(((await res.text()).match(/app\.js\?v=(\d+)/) || [])[1]) || 0;
+    // مرة واحدة لكل نسخة حتى لا يعيد الفتح بلا نهاية
+    if (v <= MY_VERSION || !canReload() || sessionStorage.getItem("knf-updated") === String(v)) return false;
+    sessionStorage.setItem("knf-updated", String(v));
+    sessionStorage.setItem("knf-tab", state.tab);
+    location.reload();
+    return true;
+  } catch (e) { return false; } finally { checking = false; }
+}
+/* زر التحديث والسحب لتحت */
+let refreshing = false;
+async function refreshNow() {
+  if (refreshing || !leaveSettings()) return;
+  settingsDirty = false; refreshing = true;
+  const spin = (on) => { const el = $("#refresh"); if (el) el.classList.toggle("spin", on); };
+  spin(true);
+  try {
+    sessionStorage.removeItem("knf-updated");
+    if (await checkVersion()) return;
+    await loadData(); lastSync = Date.now(); lastRaw = "";
+    if (!$("#modal-bg")) render();
+    toast("تم التحديث ✅");
+  } catch (e) { toast(e.message); } finally { refreshing = false; spin(false); }
+}
+// الآيفون ما عنده سحب للتحديث داخل التطبيق المثبت
+function pullToRefresh() {
+  if (navigator.standalone !== true) return;
+  const tip = document.createElement("div");
+  tip.className = "pull"; document.body.appendChild(tip);
+  let y0 = null, x0 = 0, pull = 0;
+  const end = () => { if (pull > 80) refreshNow(); y0 = null; pull = 0; tip.style.transform = ""; };
+  addEventListener("touchstart", (e) => { y0 = scrollY <= 0 && !$("#modal-bg") && e.touches.length === 1 ? e.touches[0].clientY : null; x0 = e.touches[0].clientX; pull = 0; }, { passive: true });
+  addEventListener("touchmove", (e) => {
+    if (y0 === null) return;
+    const dy = e.touches[0].clientY - y0;
+    pull = scrollY <= 0 && dy > Math.abs(e.touches[0].clientX - x0) * 2 ? dy : 0;
+    tip.textContent = pull > 80 ? "اترك للتحديث ↻" : "اسحب للتحديث ↓";
+    tip.style.transform = pull > 10 ? "translate(50%," + Math.min(pull, 110) + "px)" : "";
+  }, { passive: true });
+  addEventListener("touchend", end); addEventListener("touchcancel", () => { pull = 0; end(); });
+}
 function startSync() {
-  setInterval(sync, 45000);
-  document.addEventListener("visibilitychange", sync);
+  const wake = async () => { if (!document.hidden && !await checkVersion()) sync(); };
+  setInterval(wake, 45000);
+  addEventListener("pageshow", (e) => { if (e.persisted) wake(); });
+  addEventListener("focus", () => { if (Date.now() - lastSync > 5000) wake(); });
+  pullToRefresh();
+  const was = sessionStorage.getItem("knf-tab");
+  if (was) {
+    sessionStorage.removeItem("knf-tab");
+    if (state.role && myTabs().some((t) => t.id === was)) go(was);
+    if (sessionStorage.getItem("knf-updated") === String(MY_VERSION)) toast("تحدّث التطبيق لآخر نسخة ✅");
+  }
+  document.addEventListener("visibilitychange", wake);
   const net = () => { document.body.classList.toggle("offline", !navigator.onLine); if (navigator.onLine) sync(); };
   addEventListener("online", net); addEventListener("offline", net);
   document.body.classList.toggle("offline", !navigator.onLine);
@@ -1936,7 +2002,7 @@ function render() {
 async function boot() {
   if ("serviceWorker" in navigator) {
     // بدون انتظار حتى لا يتأخر فتح التطبيق
-    navigator.serviceWorker.register("sw.js").then((reg) => reg.update()).catch(() => {});
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => reg.update()).catch(() => {});
   }
   const token = new URLSearchParams(location.search).get("sign");
   if (token) { renderGuest(token); return; }

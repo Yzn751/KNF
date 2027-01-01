@@ -1,7 +1,7 @@
 /* كنف PWA — service worker
    يخزّن هيكل التطبيق للعمل دون اتصال، ويحدّثه عند توفر نسخة جديدة.
    طلبات قاعدة البيانات (Supabase) لا تُخزَّن أبدًا. */
-const CACHE = "knf-v28";
+const CACHE = "knf-v29";
 const SHELL = [
   ".",
   "index.html",
@@ -20,7 +20,7 @@ const SHELL = [
 ];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (e) => {
@@ -39,7 +39,8 @@ self.addEventListener("fetch", (e) => {
   // الشبكة أولًا دائمًا حتى تصل التحديثات فورًا، والتخزين للعمل دون اتصال فقط
   // شبكة ضعيفة: بعد 4 ثوانٍ نفتح النسخة المحفوظة بدل ما يعلّق التطبيق
   const cached = () => caches.match(e.request, { ignoreSearch: true });
-  const net = fetch(e.request)
+  // no-cache: نسأل الموقع عن الأحدث بدل نسخة المتصفح المحفوظة 10 دقائق
+  const net = fetch(e.request, { cache: "no-cache" })
       .then((res) => {
         if (res.ok) { // بدون ما بعد «؟» حتى لا يُحفظ رمز رابط العقد
           const copy = res.clone();
