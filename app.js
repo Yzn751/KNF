@@ -361,6 +361,8 @@ const Supa = {
       return null;
     }
   },
+  // يلغي الجلسة من الخادم أيضًا. others = الأجهزة الثانية فقط
+  async endSession(scope) { return this.req("/auth/v1/logout?scope=" + scope, { method: "POST" }); },
   logout() { this.setSession(null); }
 };
 
@@ -1374,7 +1376,8 @@ function renderMore() {
   const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true; // مثبّت أصلًا
   renderShell(
     (state.user ? '<div class="card"><h2>حسابي</h2><p class="hint">' + esc(state.user.email || "") + "<br>الصلاحية: <b>" + ROLE_AR[state.role] +
-      '</b></p><div class="btnrow"><button class="btn danger small" id="m-logout">تسجيل الخروج</button></div></div>' : "") +
+      '</b></p><div class="btnrow"><button class="btn danger small" id="m-logout">تسجيل الخروج</button>' +
+      '<button class="btn secondary small" id="m-others">خروج من الأجهزة الثانية</button></div></div>' : "") +
     pushCard() +
     (canEdit() ? '<div class="card"><h2>إرسال العقود</h2>' + waSwitch() +
       '<p class="hint">الاختيار لهذا الجهاز فقط. على الكمبيوتر ينفتح واتساب بالحساب المربوط عندك.</p></div>' : "") +
@@ -1413,6 +1416,11 @@ function renderMore() {
   if (isOwner()) $("#m-revenue").addEventListener("click", (e) => busy(e.currentTarget, exportRevenue));
   const lo = $("#m-logout");
   if (lo) lo.addEventListener("click", () => { if (confirm("تسجيل الخروج من هذا الجهاز؟")) logout(); });
+  const ot = $("#m-others");
+  if (ot) ot.addEventListener("click", () => {
+    if (!confirm("يطلع حسابك من كل جهاز ثاني خلال ساعة، ويبقى مفتوح هنا. متابعة؟")) return;
+    busy(ot, async () => { try { await Supa.endSession("others"); toast("تم. الأجهزة الثانية بتحتاج تسجيل دخول من جديد."); } catch (e) { toast(e.message); } });
+  });
   const ib = $("#install-btn");
   if (ib) ib.addEventListener("click", async () => {
     if (!deferredInstall) return;
@@ -1591,8 +1599,8 @@ function openStaffForm(s) {
       '<label class="f">الصلاحية</label><select id="st-role">' + ROLE_OPTIONS("editor") + "</select>" +
       '<p class="hint"><b>موظف حجوزات:</b> يضيف ويعدّل ويلغي الحجوزات ويرسل العقود، ويشوف بيانات العملاء. ما يقدر يحذف نهائيًا ولا يغيّر الإعدادات.<br>' +
       "<b>مشاهدة المتاح فقط:</b> يشوف التقويم متاح أو محجوز، بدون أي اسم أو رقم أو مبلغ.</p>") +
-    '<label class="f">كلمة السر (8 خانات أو أكثر)</label><input type="text" id="st-pass" required minlength="8" dir="ltr" style="text-align:left" autocomplete="off">' +
-    '<p class="hint">أرسل له كلمة السر بنفسك، ويدخل من نفس رابط التطبيق.</p>' +
+    '<label class="f">كلمة السر (8 خانات أو أكثر، حروف وأرقام)</label><input type="text" id="st-pass" required minlength="8" dir="ltr" style="text-align:left" autocomplete="off">' +
+    '<p class="hint">أرسل له كلمة السر بنفسك، ويدخل من نفس رابط التطبيق.' + (s ? " تغييرها يطلّعه من أجهزته." : "") + "</p>" +
     '<div class="btnrow"><button class="btn" type="submit">حفظ</button></div></form>');
   $("#st-form", modal).addEventListener("submit", (e) => {
     e.preventDefault();
@@ -1732,6 +1740,18 @@ async function linkDrive() {
   });
 }
 
+/* ---------- سجل التغييرات (المالك فقط) ---------- */
+const LOG_FIELDS = { unit: "الوحدة", guest_name: "الاسم", phone: "الجوال", nationality: "الجنسية", national_id: "الهوية", source: "المصدر", checkin: "تاريخ الدخول", checkout: "تاريخ الخروج", total: "الإجمالي", paid: "المدفوع", security_deposit: "التأمين", status: "الحالة", signature: "التوقيع", notes: "الملاحظات" };
+async function fillLog() {
+  const box = $("#log-box");
+  let list;
+  try { list = (await Supa.req("/rest/v1/rpc/activity_log", { method: "POST", body: { p_limit: 40 } })) || []; } catch (e) { box.innerHTML = '<p class="hint">' + esc(e.message) + "</p>"; return; }
+  const what = (l) => l.action === "insert" ? "➕ أضاف حجز" : l.action === "delete" ? "🗑️ حذف حجز" :
+    "✏️ غيّر " + (l.fields.map((f) => LOG_FIELDS[f]).filter(Boolean).join("، ") || "بيانات");
+  box.innerHTML = list.length ? list.map((l) => '<div class="booking"><b>' + esc(l.who) + "</b> " + esc(what(l)) +
+    '<div class="meta">' + esc(l.label) + "<br>" + esc(MADE_FMT.format(new Date(l.at))) + "</div></div>").join("") : '<p class="hint">ما فيه تغييرات مسجلة بعد. السجل يبدأ من اليوم.</p>';
+}
+
 /* ---------- الإعدادات ---------- */
 function renderSettings() {
   const s = state.settings;
@@ -1740,6 +1760,7 @@ function renderSettings() {
     '<div class="btnrow"><button class="btn" id="st-add">+ إضافة شخص</button></div></div>' +
     pushCard() +
     (SUPA_ON ? '<div class="card"><h2>حفظ العقود في جوجل درايف</h2><div id="drive-box"><p class="hint">جارٍ التحميل…</p></div></div>' : "") +
+    (SUPA_ON ? '<details class="card more" id="log-card"><summary>🕓 سجل التغييرات: من عدّل ومن حذف</summary><div id="log-box"><p class="hint">جارٍ التحميل…</p></div></details>' : "") +
     '<div class="card"><h2>إعدادات العقد والتشغيل</h2>' +
     '<div class="grid cols2"><div><label class="f">وقت الدخول</label><input type="time" id="s-checkin" required value="' + esc(s.checkin_time) + '"></div>' +
     '<div><label class="f">وقت الخروج</label><input type="time" id="s-checkout" required value="' + esc(s.checkout_time) + '"><p class="hint">فجر اليوم التالي</p></div></div>' +
@@ -1759,7 +1780,7 @@ function renderSettings() {
   settingsDirty = false;
   ["s-checkin", "s-checkout", "s-security", "s-terms-ar", "s-terms-en"].forEach((id) => $("#" + id).addEventListener("input", () => { settingsDirty = true; }));
   $("#st-add").addEventListener("click", () => openStaffForm(null));
-  if (SUPA_ON) fillDrive();
+  if (SUPA_ON) { fillDrive(); $("#log-card").addEventListener("toggle", (e) => { if (e.currentTarget.open) fillLog(); }); }
   fillStaff();
   $("#s-save").addEventListener("click", (e) => busy(e.currentTarget, async () => {
     if (!$("#s-terms-ar").value.trim() || !$("#s-terms-en").value.trim()) { toast("الشروط ما يصير تكون فاضية."); return; }
@@ -1792,7 +1813,7 @@ async function renderGuest(token) {
   }
   if (!c) {
     $("#app").innerHTML = '<main class="wrap"><div class="card" style="text-align:center">' + logoHtml() +
-      "<h2>رابط العقد غير صالح</h2><p class='hint'>يمكن أن الرابط أُلغي أو صدر رابط جديد بدلًا منه. " +
+      "<h2>رابط العقد غير صالح</h2><p class='hint'>يمكن أن الرابط أُلغي أو انتهت مدته أو صدر رابط جديد بدلًا منه. " +
       "تواصل مع منتجع كنف ليصلك رابط جديد.</p></div></main>";
     return;
   }
@@ -1864,6 +1885,7 @@ function renderLogin() {
 async function logout() {
   // الجهاز ما يستقبل أسماء العملاء بعد الخروج
   try { if ("PushManager" in window && Notification.permission === "granted") await Promise.race([pushOff(), new Promise((r) => setTimeout(r, 4000))]); } catch (e) { /* نكمل الخروج */ }
+  try { await Promise.race([Supa.endSession("local"), new Promise((r) => setTimeout(r, 4000))]); } catch (e) { /* بدون نت: نمسحها من الجهاز */ }
   Supa.logout(); location.reload();
 }
 // نعرف الصلاحية أولًا ثم نحمّل ما يخصها فقط

@@ -9,6 +9,14 @@ const CORS = {
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const ROLES = ["editor", "viewer"];
 
+// 8 خانات أو أكثر فيها حرف ورقم، وليست جزءًا من البريد
+function weak(password: string, email = "") {
+  const user = email.split("@")[0].toLowerCase();
+  if (password.length < 8 || password.length > 72) return "كلمة السر لازم 8 خانات أو أكثر";
+  if (!/\p{L}/u.test(password) || !/\d/.test(password)) return "كلمة السر لازم فيها حروف وأرقام";
+  if (user.length > 3 && password.toLowerCase().includes(user)) return "كلمة السر ما يصير فيها اسم البريد";
+  return "";
+}
 function reply(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 }
@@ -41,7 +49,8 @@ Deno.serve(async (req: Request) => {
       const name = String(b.name || "").trim().slice(0, 80);
       const password = String(b.password || "");
       if (!name || !/^\S+@\S+\.\S+$/.test(email)) return reply(400, { message: "اكتب الاسم وبريدًا صحيحًا" });
-      if (password.length < 8) return reply(400, { message: "كلمة السر لازم 8 خانات أو أكثر" });
+      const bad = weak(password, email);
+      if (bad) return reply(400, { message: bad });
       if (!ROLES.includes(b.role)) return reply(400, { message: "صلاحية غير معروفة" });
       const u = await api("/auth/v1/admin/users", "POST", { email, password, email_confirm: true });
       if (!u.ok || !u.data?.id) {
@@ -68,9 +77,12 @@ Deno.serve(async (req: Request) => {
       return s.ok ? reply(200, s.data[0]) : reply(500, { message: "تعذّر تغيير الصلاحية" });
     }
     if (b.action === "password") {
-      if (String(b.password || "").length < 8) return reply(400, { message: "كلمة السر لازم 8 خانات أو أكثر" });
+      const bad = weak(String(b.password || ""), String(found.data[0].email || ""));
+      if (bad) return reply(400, { message: bad });
       const s = await api("/auth/v1/admin/users/" + b.user_id, "PUT", { password: String(b.password) });
-      return s.ok ? reply(200, { ok: true }) : reply(500, { message: "تعذّر تغيير كلمة السر" });
+      if (!s.ok) return reply(500, { message: "تعذّر تغيير كلمة السر" });
+      const out = await api("/rest/v1/rpc/revoke_sessions", "POST", { p_user: b.user_id }); // يطلع من كل أجهزته
+      return out.ok ? reply(200, { ok: true }) : reply(500, { message: "تغيّرت كلمة السر، لكن ما قدرنا نطلّعه من أجهزته. أعد المحاولة." });
     }
     if (b.action === "remove") {
       const s = await api("/auth/v1/admin/users/" + b.user_id, "DELETE");
