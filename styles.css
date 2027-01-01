@@ -70,7 +70,7 @@ input,select,textarea{font:inherit}
 .btn:disabled{opacity:.55;cursor:not-allowed}
 .btnrow{display:flex;flex-wrap:wrap;gap:9px;margin-top:12px}
 label.f{display:block;margin:10px 0 4px;font-weight:700;font-size:14px}
-input[type=text],input[type=tel],input[type=email],input[type=password],input[type=number],input[type=date],select,textarea{
+input[type=text],input[type=tel],input[type=email],input[type=password],input[type=number],input[type=date],input[type=time],select,textarea{
   width:100%;padding:11px 12px;border:1px solid var(--line);border-radius:11px;background:#fff;color:var(--ink);
 }
 textarea{min-height:110px;line-height:1.8}
@@ -211,3 +211,19 @@ button.stat.attention{background:var(--warn-bg);border-color:#e5cf9e}
 .date-show.empty{color:var(--muted);font-weight:400}
 .check{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);cursor:pointer}
 .check input{width:20px;height:20px;accent-color:var(--brown);flex:0 0 auto}
+
+/* المتبقي والدفع والإتاحة */
+.due{color:#a8431f;font-weight:700;font-size:13px}
+.up-main .due{display:block}
+.pay-row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:#fff;border:1px solid var(--line);border-radius:14px;padding:10px 13px;margin:10px 0}
+.pay-row .due{font-size:16px}
+.pay-btns{display:flex;gap:8px;flex-wrap:wrap}
+a.btn{text-decoration:none}
+.avail{margin:8px 0;font-weight:700;color:#1e7a3c}
+.avail:empty{display:none}
+.avail.bad{color:#b3352c}
+table.cal td.past{opacity:.45}
+.cal-sum{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 2px 8px;min-height:34px}
+details.card>summary{font-size:16px}
+body.offline .topbar{top:34px}
+body.offline::before{box-sizing:border-box;height:34px;white-space:nowrap;overflow:hidden;content:"بدون إنترنت — البيانات المعروضة ممكن تكون قديمة";display:block;position:sticky;top:0;z-index:40;background:#a8431f;color:#fff;text-align:center;font-weight:700;font-size:13.5px;padding:7px 10px}

@@ -136,12 +136,13 @@ const KnfParse = (function () {
     list.weak = weak;
     return list;
   }
+  const GULF = /^(?:(?:965|968|973|974)\d{8}|9715\d{8})$/; // الكويت وعمان والبحرين وقطر والإمارات
   function phone(v) {
     let d = v.replace(/\D/g, "").replace(/^00/, "");
     if (/^9665\d{8}$/.test(d)) d = "0" + d.slice(3);
     if (/^96605\d{8}$/.test(d)) d = d.slice(3);
     if (/^5\d{8}$/.test(d)) d = "0" + d;
-    return /^05\d{8}$/.test(d) ? d : "";
+    return /^05\d{8}$/.test(d) || GULF.test(d) ? d : "";
   }
   /* ---- المبالغ ---- كل رقم يأخذ معناه من الكلمات التي قبله، أينما كانت في السطر */
   const HUNDREDS = { "ميه": 100, "مئه": 100, "مائه": 100, "ميتين": 200, "مئتين": 200, "ثلاثم": 300, "اربعم": 400, "خمسم": 500, "ستم": 600, "سبعم": 700, "ثمانم": 800, "ثمنم": 800, "تسعم": 900 };
@@ -212,7 +213,7 @@ const KnfParse = (function () {
 
   function parse(text, today) {
     const r = {}, loose = [];
-    let waiting = "", rank = -1;
+    let waiting = "", rank = -1, otherId = "";
     // التاريخ الصريح يغلب اسم اليوم، و«تاريخ الدخول» يغلب «تاريخ الحجز»
     const setCheckin = (d, k) => {
       if (!d.length) return;
@@ -224,7 +225,7 @@ const KnfParse = (function () {
     const set = (f, v, label) => {
       v = v.trim();
       if (f === "phone") { v = phone(v) || phone((v.match(/\+?\d[\d -]{7,}\d/) || [""])[0]); }
-      else if (f === "national_id") { v = (v.match(/\d{10,}/) || [v.replace(/\D/g, "")])[0]; if (v.length !== 10) v = ""; }
+      else if (f === "national_id") { v = (v.match(/\d{10,}/) || [v.replace(/\D/g, "")])[0]; if (v.length !== 10) { if (v.length >= 8 && v.length <= 15) otherId = otherId || v; v = ""; } }
       else if (["total", "deposit", "paid", "security_deposit"].includes(f)) return; // تتولاها money
       else if (f === "unit") { const m = norm(v).match(/^\D*([12])(?!\d)/); const u = unitOf(v); if (u < 0) return; v = u || (m ? +m[1] : /ثاني|اثنين/.test(norm(v)) ? 2 : /اول|واحد/.test(norm(v)) ? 1 : 0); }
       else if (f === "nights") { v = nightsOfText(v, true); }
@@ -283,6 +284,8 @@ const KnfParse = (function () {
       const k = Math.round((new Date(b[0], b[1] - 1, b[2]) - new Date(a[0], a[1] - 1, a[2])) / 86400000);
       if (k > 0 && k <= 60) r.nights = k;
     }
+    // هوية الخليج ليست 10 أرقام: نقبلها إذا الجوال أو الجنسية غير سعودي
+    if (!r.national_id && otherId && (GULF.test(r.phone || "") || (r.nationality && !/سعودي/.test(r.nationality)))) r.national_id = otherId;
     delete r.checkout; delete r.fromRange;
     if (r.nights > 60) delete r.nights;
     return r;

@@ -77,7 +77,7 @@ function toast(msg) {
   t.textContent = msg;
   t.classList.add("show");
   clearTimeout(t._h);
-  t._h = setTimeout(() => t.classList.remove("show"), 3400);
+  t._h = setTimeout(() => t.classList.remove("show"), Math.max(3400, String(msg).length * 75)); // الرسالة الطويلة تبقى أطول
 }
 const pad = (n) => String(n).padStart(2, "0");
 function toISODate(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
@@ -124,6 +124,20 @@ function normalizePhone(p) {
   if (/^5\d{8}$/.test(d)) d = "966" + d;
   return d;
 }
+const remainingOf = (b) => Math.max(0, (Number(b.total) || 0) - (Number(b.paid) || 0));
+const arDigits = (v) => String(v == null ? "" : v).replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
+// +966 5xxxxxxxx و 5xxxxxxxx تصير 05xxxxxxxx
+function localPhone(v) {
+  const d = arDigits(v).replace(/\D/g, "").replace(/^00/, "");
+  return /^9660?5\d{8}$/.test(d) ? "0" + d.slice(-9) : /^5\d{8}$/.test(d) ? "0" + d : d;
+}
+// رقم من خارج السعودية: خليجي، أو مكتوب بـ + أو 00
+function foreignPhone(raw) {
+  const t = arDigits(raw).trim(), d = localPhone(t);
+  return /^(?:(?:965|968|973|974)\d{8}|9715\d{8})$/.test(d) || (/^(\+|00)/.test(t) && !d.startsWith("966") && !d.startsWith("05") && d.length >= 10 && d.length <= 15);
+}
+// للبحث: أحمد = احمد، فاطمة = فاطمه
+const plain = (v) => arDigits(v).toLowerCase().replace(/[\u064B-\u0652\u0640]/g, "").replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/\s+/g, " ").trim();
 function isSigImage(s) { return /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(String(s || "")); }
 // بيانات العقد التي لا تتغير بعد التوقيع إلا بتوقيع جديد
 const CONTRACT_FIELDS = ["unit", "guest_name", "phone", "nationality", "national_id", "checkin", "checkout", "total", "deposit", "security_deposit"];
@@ -355,6 +369,9 @@ function translateDbError(msg) {
   if (/exclusion|conflict|overlap|تعارض/i.test(m)) return "تعارض: الوحدة محجوزة أو مغلقة في هذه التواريخ.";
   if (/Invalid login credentials/i.test(m)) return "البريد أو كلمة السر غير صحيحة.";
   if (/JWT|token/i.test(m)) return "انتهت جلسة الدخول، سجّل دخولك من جديد.";
+  if (/rate limit|too many/i.test(m)) return "محاولات كثيرة، انتظر شوي وأعد المحاولة.";
+  if (/row-level security|permission denied/i.test(m)) return "ما عندك صلاحية لهذا الإجراء.";
+  if (!/[\u0600-\u06FF]/.test(m)) return "ما تم الحفظ، راجع البيانات وأعد المحاولة. (" + m.slice(0, 90) + ")";
   return m;
 }
 
@@ -538,7 +555,10 @@ const TABS = [
 ];
 const myTabs = () => TABS.filter((t) => t.roles.includes(state.role));
 const firstTab = () => (state.role === "viewer" ? "calendar" : "home");
-function go(tab) { state.tab = tab; if (tab !== firstTab()) guardBack(); render(); scrollTo(0, 0); }
+// تعديلات الإعدادات ما تضيع بالغلط عند الانتقال
+let settingsDirty = false;
+const leaveSettings = () => !settingsDirty || confirm("عدّلت الإعدادات وما حفظتها. تنتقل وتتركها؟");
+function go(tab) { if (!leaveSettings()) return; settingsDirty = false; state.tab = tab; if (tab !== firstTab()) guardBack(); render(); scrollTo(0, 0); }
 
 function logoHtml() {
   return '<div class="logo" aria-hidden="true"><img src="icons/icon-512-v3.png" alt=""></div>';
@@ -557,7 +577,9 @@ function renderShell(contentHtml) {
       '<button data-tab="' + t.id + '" class="' + (state.tab === t.id ? "active" : "") + '">' +
       '<span class="ic">' + t.icon + "</span>" + t.label + "</button>").join("") + "</nav>";
   $$(".bottomnav button").forEach((btn) => btn.addEventListener("click", () => {
-    state.filter = "all"; state.search = ""; state.shown = 30; go(btn.dataset.tab);
+    state.filter = "all"; state.search = ""; state.shown = 30;
+    if (btn.dataset.tab === "calendar") state.calMonth = null; // يفتح على الشهر الحالي
+    go(btn.dataset.tab);
   }));
   const nb = $('[data-act="new-booking"]');
   if (nb) nb.addEventListener("click", () => openMessageForm());
@@ -598,6 +620,11 @@ async function ensureToken(b) {
 async function persistToken(b, token) {
   await updateBooking(b, { sign_token: token, token_hash: await sha256hex(token) });
 }
+// رقم ناقص يفتح محادثة غلط في واتساب
+function phoneOk(p) {
+  const d = normalizePhone(p);
+  return d.startsWith("966") ? d.length === 12 : d.length >= 10 && d.length <= 15;
+}
 function openUrl(url) { if (!window.open(url, "_blank")) location.href = url; }
 // وقت إرسال العقد: منه يُحسب تنبيه «ما وقّع خلال 12 ساعة»
 async function markSent(b) {
@@ -606,6 +633,7 @@ async function markSent(b) {
 async function sendWhatsApp(id) {
   const b = state.bookings.find((x) => x.id === id);
   if (!b) return;
+  if (!phoneOk(b.phone)) { toast("رقم جوال " + b.guest_name + " غير صحيح. عدّله من «تعديل الحجز» ثم أرسل."); return; }
   try {
     const token = await ensureToken(b);
     if (!token) return;
@@ -636,8 +664,7 @@ async function downloadContract(c) {
 
 /* ---------- الرئيسية ---------- */
 const FILTERS = {
-  in: ["دخول اليوم", (b, d) => b.checkin === d],
-  out: ["خروج الفجر", (b, d) => b.checkout === addDays(d, 1)],
+  next: ["الحجوزات القادمة", (b, d) => b.checkin > d],
   sign: ["بانتظار التوقيع", (b, d) => b.status === "pending" && b.checkout > d]
 };
 function renderHome() {
@@ -653,6 +680,7 @@ function renderHome() {
     return '<button class="card unit-tile" data-tile="' + unit + '"><span class="tile-top"><b>كنف ' + unit + '</b><span class="pill ' + pill + '">' +
       (st.kind === "free" ? "متاح" : st.kind === "closed" ? "مغلق" : st.kind === "confirmed" ? "محجوز" : "معلّق") + "</span></span>" +
       "<span class='tile-name'>" + (st.booking ? esc(st.booking.guest_name) : st.kind === "closed" ? esc(st.block.reason || "مغلق") : "فاضي اليوم") + "</span>" +
+      (st.booking && remainingOf(st.booking) ? '<span class="due">باقي ' + money(remainingOf(st.booking)) + "</span>" : "") +
       '<span class="hint">' + (next ? "القادم: " + esc(fmtGreg(next.checkin).replace(/ \d{4}$/, "")) : "لا يوجد حجز قادم") + "</span></button>";
   };
   const unsigned = active.filter((b) => FILTERS.sign[1](b, today)).length;
@@ -660,7 +688,8 @@ function renderHome() {
     const d = parseDate(b.checkin), left = Math.round((d - parseDate(today)) / 86400000);
     const when = left === 1 ? "بكرة" : left === 2 ? "بعد بكرة" : left <= 10 ? "بعد " + left + " أيام" : "بعد " + left + " يوم";
     return '<button class="up-row" data-open-booking="' + b.id + '"><span class="up-date"><b>' + d.getDate() + "</b><small>" + esc(MON_FMT.format(d)) + "</small></span>" +
-      '<span class="up-main"><b>' + esc(b.guest_name) + '</b><small>كنف ' + b.unit + " · " + esc(DAY_FMT.format(d)) + " · " + when + "</small></span>" +
+      '<span class="up-main"><b>' + esc(b.guest_name) + '</b><small>كنف ' + b.unit + " · " + esc(DAY_FMT.format(d)) + " · " + when + "</small>" +
+      (remainingOf(b) ? '<small class="due">باقي ' + money(remainingOf(b)) + "</small>" : "") + "</span>" +
       '<span class="pill ' + b.status + '">' + (b.status === "confirmed" ? "مؤكد" : "ما وقّع") + "</span></button>";
   };
   renderShell(
@@ -669,13 +698,13 @@ function renderHome() {
     '<h2 class="sec">الوضع الآن</h2><div class="tiles">' + UNITS.map(unitCard).join("") + "</div>" +
     '<button class="sign-row' + (unsigned ? " attention" : "") + '" data-stat="sign"><span>✍️ بانتظار التوقيع</span><b>' + unsigned + "</b></button>" +
     '<div class="card"><h2>الحجوزات القادمة</h2>' +
-    (upcoming.length ? '<div class="up-list">' + upcoming.map(upRow).join("") + '</div>' + '<div class="btnrow"><button class="btn ghost" id="qa-all">عرض كل الحجوزات</button></div>' :
+    (upcoming.length ? '<div class="up-list">' + upcoming.map(upRow).join("") + '</div>' + '<div class="btnrow"><button class="btn ghost" id="qa-all">عرض كل القادمة</button></div>' :
       '<div class="empty">لا حجوزات قادمة بعد.<br>اضغط «حجز من رسالة العميل» للبدء.</div>') +
     "</div>"
   );
   $("#qa-msg").addEventListener("click", () => openMessageForm());
   $("#qa-new").addEventListener("click", () => openBookingForm(null));
-  if ($("#qa-all")) $("#qa-all").addEventListener("click", () => { state.filter = "all"; go("bookings"); });
+  if ($("#qa-all")) $("#qa-all").addEventListener("click", () => { state.filter = "next"; state.search = ""; state.shown = 30; go("bookings"); });
   $$("[data-stat]").forEach((el) => el.addEventListener("click", () => { state.filter = el.dataset.stat; state.search = ""; state.shown = 30; go("bookings"); }));
   $$("[data-tile]").forEach((el) => el.addEventListener("click", () => {
     const unit = Number(el.dataset.tile), st = dayStatus(unit, today);
@@ -725,6 +754,7 @@ function openMessageForm(text) {
     if (!found.length) { toast("ما لقيت بيانات في الرسالة. تأكد أنك لصقتها كاملة."); return; }
     if (r.source && !SOURCES.includes(r.source)) delete r.source;
     const missing = ["guest_name", "phone", "national_id", "unit", "checkin", "total"].filter((k) => r[k] === undefined);
+    if (r.phone && foreignPhone(r.phone) && !r.nationality) { r.nationality = ""; missing.push("nationality"); } // ما نكتبه سعودي من عندنا
     openBookingForm(null, r, { message: box.value, found, missing });
   });
   box.focus();
@@ -737,16 +767,17 @@ function renderCalendar() {
   const year = first.getFullYear(), month = first.getMonth();
   const startOffset = first.getDay(); // الأحد=0
   const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const monthName = MONTH_FMT.format(first);
+  const monthName = MONTH_FMT.format(first), iso0 = year + "-" + pad(month + 1);
   const today = opDay();
-  let cells = "";
+  let cells = "", free = 0;
   for (let i = 0; i < startOffset; i++) cells += "<td class='dim'></td>";
   for (let d = 1; d <= daysInMonth; d++) {
     const iso = year + "-" + pad(month + 1) + "-" + pad(d);
     const st = dayStatus(state.calUnit, iso);
     const sub = st.kind === "free" ? "متاح" : st.kind === "closed" ? "مغلق" :
       st.kind === "confirmed" ? "محجوز" : "معلّق";
-    cells += '<td class="' + st.kind + (iso === today ? " today" : "") + '" data-day="' + iso + '">' +
+    if (st.kind === "free" && iso >= today) free++;
+    cells += '<td class="' + st.kind + (iso === today ? " today" : iso < today ? " past" : "") + '" data-day="' + iso + '">' +
       d + "<small>" + sub + "</small></td>";
     if ((startOffset + d) % 7 === 0 && d < daysInMonth) cells += "</tr><tr>";
   }
@@ -756,6 +787,8 @@ function renderCalendar() {
     '<div style="text-align:center;margin-bottom:10px"><span class="seg">' +
     UNITS.map((u) => '<button data-unit="' + u + '" class="' + (state.calUnit === u ? "active" : "") + '">كنف ' + u + "</button>").join("") +
     "</span></div>" +
+    '<p class="cal-sum"><span>' + (addDays(year + "-" + pad(month + 1) + "-01", daysInMonth) <= today ? "شهر فات" : free ? "الأيام المتاحة: <b>" + free + "</b>" : "ما فيه أيام متاحة") + "</span>" +
+    (iso0 !== today.slice(0, 7) ? '<button class="btn small secondary" id="cal-today">الشهر الحالي</button>' : "") + "</p>" +
     '<table class="cal"><tr>' + ["الأحد","الاثنين","الثلاثاء","الأربعاء","الخميس","الجمعة","السبت"].map((d) => "<th>" + d + "</th>").join("") +
     "</tr><tr>" + cells + "</tr></table>" +
     '<div class="legend">' +
@@ -763,9 +796,10 @@ function renderCalendar() {
     '<span><i style="background:#fbe3e1"></i>محجوز (مؤكد)</span>' +
     '<span><i style="background:var(--warn-bg)"></i>معلّق (بانتظار التوقيع)</span>' +
     '<span><i style="background:var(--closed-bg)"></i>مغلق</span></div>' +
-    (canEdit() ? '<p class="hint">اضغط أي يوم: المتاح يفتح حجزًا جديدًا بتاريخه، والمحجوز يفتح تفاصيل الحجز.</p>' : "") + "</div>"
+    (canEdit() ? '<p class="hint">اضغط أي يوم: المتاح يفتح حجزًا جديدًا بتاريخه، والمحجوز يفتح تفاصيل الحجز' + (isOwner() ? "، والمغلق يفتح إدارة الإغلاق" : "") + ".</p>" : "") + "</div>"
   );
   $("#cal-prev").addEventListener("click", () => { state.calMonth = new Date(year, month - 1, 1); render(); });
+  if ($("#cal-today")) $("#cal-today").addEventListener("click", () => { const d = parseDate(today); state.calMonth = new Date(d.getFullYear(), d.getMonth(), 1); render(); });
   $("#cal-next").addEventListener("click", () => { state.calMonth = new Date(year, month + 1, 1); render(); });
   $$("[data-unit]").forEach((b) => b.addEventListener("click", () => { state.calUnit = Number(b.dataset.unit); render(); }));
   $$("[data-day]").forEach((td) => td.addEventListener("click", () => {
@@ -773,6 +807,7 @@ function renderCalendar() {
     const st = dayStatus(state.calUnit, iso);
     if (!canEdit()) { toast(fmtGreg(iso) + ": " + (st.kind === "free" ? "متاح" : st.kind === "closed" ? "مغلق" : "محجوز")); return; }
     if (st.booking) openBookingDetail(st.booking.id);
+    else if (st.kind === "closed" && isOwner()) openBlockForm();
     else if (st.kind === "closed") toast("هذا اليوم مغلق" + (st.block.reason ? ": " + st.block.reason : ""));
     else openBookingForm(null, { unit: state.calUnit, checkin: iso });
   }));
@@ -851,14 +886,15 @@ function bookingsSheet(list) {
 }
 // نرسم 30 حجزًا فقط في كل مرة حتى لا يعلّق الجوال
 function filteredBookings() {
-  const q = state.search.trim().replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
+  const q = plain(state.search);
+  const qPhone = /^[+\d\s()-]{4,}$/.test(q) ? localPhone(q) : ""; // الرقم بأي صيغة
   const special = FILTERS[state.filter], day = opDay();
   // الأحدث إنشاءً أولًا، و«بانتظار التوقيع» حسب الأقرب دخولًا
   const made = (b) => Date.parse(b.created_at) || 0;
   let list = state.bookings.slice().sort((a, b) => special ? a.checkin.localeCompare(b.checkin) : made(b) - made(a) || b.checkin.localeCompare(a.checkin));
   if (special) list = list.filter((b) => b.status !== "cancelled" && special[1](b, day));
   else if (state.filter !== "all") list = list.filter((b) => b.status === state.filter);
-  if (q) list = list.filter((b) => (b.guest_name + " " + b.phone + " " + (b.national_id || "")).includes(q));
+  if (q) list = list.filter((b) => plain(b.guest_name + " " + b.phone + " " + (b.national_id || "")).includes(q) || (qPhone && localPhone(b.phone).includes(qPhone)));
   return list;
 }
 function fillBookings() {
@@ -902,7 +938,7 @@ function requestClose() {
 }
 window.addEventListener("popstate", () => {
   if ($("#modal-bg")) requestClose();
-  else if (state.role && state.tab !== firstTab()) { state.tab = firstTab(); render(); }
+  else if (state.role && state.tab !== firstTab() && leaveSettings()) { settingsDirty = false; state.tab = firstTab(); render(); }
   if ($("#modal-bg") || (state.role && state.tab !== firstTab())) guardBack();
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") requestClose(); });
@@ -945,13 +981,14 @@ function openBookingForm(existing, preset, msg) {
     '<label class="f">اسم الزبون *</label><input type="text" id="f-name" required value="' + esc(b.guest_name) + '">' +
     '<label class="f">رقم الجوال *</label><input type="tel" id="f-phone" required dir="ltr" style="text-align:left" placeholder="05xxxxxxxx" inputmode="tel" value="' + esc(b.phone) + '">' +
     '<div class="grid cols2"><div><label class="f">الجنسية</label><input type="text" id="f-nat" value="' + esc(b.nationality || "") + '"></div>' +
-    '<div><label class="f">الهوية</label><input type="text" id="f-id" inputmode="numeric" placeholder="10 أرقام" value="' + esc(b.national_id || "") + '"></div></div>' +
+    '<div><label class="f">الهوية' + (existing && !b.national_id ? "" : " *") + '</label><input type="text" id="f-id" inputmode="numeric" placeholder="10 أرقام" value="' + esc(b.national_id || "") + '"></div></div>' +
     '<label class="f">مصدر الحجز</label><select id="f-source">' +
     SOURCES.map((s) => '<option ' + (b.source === s ? "selected" : "") + ">" + s + "</option>").join("") + "</select>" +
     '<div class="grid cols2"><div><label class="f">تاريخ الدخول *</label>' + dateField("f-checkin", b.checkin) +
     '<p class="date-say" id="f-checkin-say"></p></div>' +
     '<div><label class="f">عدد الليالي</label><input type="number" id="f-nights" min="1" max="60" value="' + nights + '">' +
     '<p class="hint" id="f-checkout-hint"></p></div></div>' +
+    '<p class="avail" id="f-avail" role="status"></p>' +
     '<div class="grid cols2"><div><label class="f">إجمالي الحجز (ريال) *</label><input type="number" id="f-total" min="0" step="any" required value="' + esc(b.total) + '"></div>' +
     '<div><label class="f">التأمين المسترد (ريال)</label><input type="number" id="f-security" min="0" step="any" value="' + esc(b.security_deposit) + '"></div></div>' +
     '<div><label class="f">المدفوع فعليًا (ريال)</label><input type="number" id="f-paid" min="0" step="any" value="' + esc(b.paid) + '"></div>' +
@@ -968,6 +1005,7 @@ function openBookingForm(existing, preset, msg) {
   $$("#f-unit button", modal).forEach((btn) => btn.addEventListener("click", () => {
     unit = Number(btn.dataset.u); modal._dirty = true;
     $$("#f-unit button", modal).forEach((x) => x.classList.toggle("active", x === btn));
+    recalc();
   }));
   const recalc = () => {
     const total = Number($("#f-total").value) || 0;
@@ -975,6 +1013,11 @@ function openBookingForm(existing, preset, msg) {
     $("#f-remaining").textContent = total ? "المتبقي بعد المدفوع: " + money(Math.max(0, total - paid)) : "";
     const ci = $("#f-checkin").value;
     const n = Math.max(1, Number($("#f-nights").value) || 1);
+    // نقول له متاح أو محجوز قبل ما يعبّي الباقي
+    const clash = unit && ci ? findConflict(unit, ci, addDays(ci, n), existing ? b.id : null) : null, av = $("#f-avail");
+    av.textContent = !unit || !ci ? "" : !clash ? "✅ كنف " + unit + " متاحة في هذا التاريخ" :
+      clash.type === "block" ? "⛔ كنف " + unit + " مغلقة في هذا التاريخ" : "⛔ كنف " + unit + " محجوزة لـ" + clash.item.guest_name;
+    av.classList.toggle("bad", !!clash);
     const d = ci ? parseDate(ci) : null, past = d && !existing && ci < opDay();
     $("#f-checkin-say").textContent = !d ? "⚠️ حدد تاريخ الدخول" : (past ? "⚠️ تاريخ فات: " : "") + fmtGreg(ci) + " (" + d.getDate() + "/" + (d.getMonth() + 1) + ") " + fmtTime(state.settings.checkin_time);
     $("#f-checkin-say").classList.toggle("bad", !d || !!past);
@@ -983,6 +1026,8 @@ function openBookingForm(existing, preset, msg) {
   ["f-total", "f-paid", "f-checkin", "f-nights"].forEach((id) =>
     $("#" + id, modal).addEventListener("input", recalc));
   recalc();
+  const idKeys = () => { const v = $("#f-nat", modal).value.trim(); $("#f-id", modal).inputMode = !v || /سعودي/.test(v) ? "numeric" : "text"; }; // الجواز فيه حروف
+  $("#f-nat", modal).addEventListener("input", idKeys); idKeys();
   $("#f-cancel", modal).addEventListener("click", requestClose);
   $("#bk-form", modal).addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -998,13 +1043,16 @@ function openBookingForm(existing, preset, msg) {
       return;
     }
     const rule = "half";
-    const digits = (v) => String(v).replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/\D/g, "");
-    const phoneDigits = digits($("#f-phone").value);
-    const idDigits = digits($("#f-id").value);
+    const phoneDigits = localPhone($("#f-phone").value);
+    const abroad = foreignPhone($("#f-phone").value), nat = $("#f-nat").value.trim();
+    const foreigner = abroad || (nat && !/سعودي/.test(nat));
+    const idDigits = arDigits($("#f-id").value).replace(foreigner ? /[^A-Za-z0-9]/g : /\D/g, "");
     const samePhone = existing && $("#f-phone").value.trim() === String(b.phone || "");
     const sameId = existing && $("#f-id").value.trim() === String(b.national_id || "");
-    if (!samePhone && phoneDigits.length !== 10) { toast("رقم الجوال لازم يكون 10 أرقام بالضبط."); $("#f-phone").focus(); return; }
-    if (!sameId && idDigits.length !== 10) { toast("رقم الهوية لازم يكون 10 أرقام بالضبط."); $("#f-id").focus(); return; }
+    if (!samePhone && phoneDigits.length !== 10 && !abroad) { toast("رقم الجوال لازم يكون 10 أرقام. وإذا من خارج السعودية اكتبه مع مفتاح الدولة، مثل +965."); $("#f-phone").focus(); return; }
+    if (!sameId && (foreigner ? idDigits.length < 6 || idDigits.length > 15 : idDigits.length !== 10)) { toast(foreigner ? "رقم الهوية أو الجواز غير مكتمل." : "رقم الهوية لازم يكون 10 أرقام بالضبط."); $("#f-id").focus(); return; }
+    if ((Number($("#f-paid").value) || 0) > (Number($("#f-total").value) || 0)) { toast("المدفوع أكبر من إجمالي الحجز، راجع المبلغ."); $("#f-paid").focus(); return; }
+    if (!existing && checkin < opDay() && !confirm("تاريخ الدخول " + fmtGreg(checkin) + " فات. تحفظ الحجز كذا؟")) return;
     if (!samePhone) $("#f-phone").value = phoneDigits;
     if (!sameId) $("#f-id").value = idDigits;
     const rec = Object.assign({}, b, {
@@ -1091,15 +1139,19 @@ async function openBookingDetail(id) {
     toast("جارٍ فتح العقد…");
     try { b.signature = await Store.signatureOf(b); } catch (e) { toast(e.message); return; }
   }
-  const token = b.sign_token;
+  const token = b.sign_token, unsigned = b.status !== "cancelled" && !b.signed_at;
   const modal = openModal(esc(b.guest_name) + " — كنف " + b.unit,
     '<p style="margin:10px 0"><span class="pill ' + b.status + '">' + STATUS_AR[b.status] + "</span></p>" +
+    (b.status === "confirmed" && !b.signed_at ? '<p class="hint">مؤكد بدون توقيع إلكتروني. أرسل العقد إذا تبغاه يوقّع.</p>' : "") +
+    (b.status === "cancelled" ? "" : '<div class="pay-row"><span>' + (remainingOf(b) ? 'المتبقي <b class="due">' + money(remainingOf(b)) + "</b>" : "✅ مدفوع بالكامل") + "</span><span class=\"pay-btns\">" +
+      (remainingOf(b) ? '<button class="btn small" id="d-pay">💵 تسجيل دفعة</button>' : "") +
+      (phoneOk(b.phone) ? '<a class="btn small secondary" href="tel:+' + normalizePhone(b.phone) + '">📞 اتصال</a>' : "") + "</span></div>") +
     (b.notes ? '<p class="hint">ملاحظات داخلية: ' + esc(b.notes) + "</p>" : "") +
     '<div class="actions">' +
     (b.status !== "cancelled" ? '<button class="btn wa" id="d-wa">' + waLabel() + "</button>" : "") +
     '<button class="btn" id="d-pdf">تحميل العقد PDF</button>' +
     '<button class="btn secondary" id="d-edit">تعديل الحجز</button>' +
-    (b.status === "pending" ? '<button class="btn secondary" id="d-sign-owner">توقيع على جهازي</button>' : "") + "</div>" +
+    (unsigned ? '<button class="btn secondary" id="d-sign-owner">توقيع على جهازي</button>' : "") + "</div>" +
     (b.status !== "cancelled" ? waSwitch() : "") +
     '<details class="card more"><summary>رابط العقد وخيارات أكثر</summary>' +
     (token ? '<p><code style="word-break:break-all">' + esc(signLink(token)) + "</code></p>" : '<p class="hint">يظهر الرابط هنا بعد أول إرسال للعقد.</p>') +
@@ -1107,7 +1159,7 @@ async function openBookingDetail(id) {
     (token ? '<button class="btn small secondary" id="d-copy">نسخ الرابط</button>' : "") +
     '<button class="btn small secondary" id="d-preview">معاينة صفحة الزبون</button>' +
     '<button class="btn small secondary" id="d-regen">إصدار رابط جديد</button>' +
-    (b.status === "pending" ? '<button class="btn small secondary" id="d-sign-wa">تسجيل موافقة واتساب</button>' : "") +
+    (unsigned ? '<button class="btn small secondary" id="d-sign-wa">تسجيل موافقة واتساب</button>' : "") +
     (b.signed_at ? '<button class="btn small danger" id="d-clear-sig">مسح التوقيع</button>' : "") +
     (b.status !== "cancelled"
       ? '<button class="btn small danger" id="d-cancel">إلغاء الحجز</button>'
@@ -1140,6 +1192,7 @@ async function openBookingDetail(id) {
       if (t) openUrl(signLink(t));
     } catch (e) { toast(e.message); }
   });
+  on("#d-pay", () => openPayForm(b));
   on("#d-edit", () => openBookingForm(b));
   on("#d-sign-owner", () => openOwnerSign(b));
   on("#d-sign-wa", async () => {
@@ -1171,6 +1224,34 @@ async function openBookingDetail(id) {
       state.bookings = state.bookings.filter((x) => x.id !== b.id);
       toast("حُذف الحجز."); closeModal(); render();
     } catch (e) { toast(e.message); }
+  });
+}
+
+/* تسجيل دفعة: يزيد على المدفوع بدون ما يلمس التوقيع */
+function openPayForm(b) {
+  const left = remainingOf(b);
+  const modal = openModal("تسجيل دفعة — " + esc(b.guest_name),
+    '<form id="pay-form"><p class="hint">الإجمالي ' + money(b.total) + " · المدفوع " + money(b.paid) + " · المتبقي <b>" + money(left) + "</b></p>" +
+    '<label class="f">المبلغ اللي استلمته الآن (ريال)</label><input type="number" id="pay-amount" inputmode="decimal" min="0.01" max="' + left + '" step="any" required value="' + left + '">' +
+    '<div class="btnrow"><button class="btn" type="submit">حفظ الدفعة</button></div></form>', () => openBookingDetail(b.id));
+  const form = $("#pay-form", modal), input = $("#pay-amount", modal);
+  form.noValidate = true;
+  input.select();
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const amount = Number(input.value) || 0;
+    if (amount <= 0) { toast("اكتب المبلغ اللي استلمته."); return; }
+    busy($("button[type=submit]", modal), async () => {
+      try {
+        await loadData(); // موظف ثاني ممكن سجّل دفعة قبلك
+        const now = state.bookings.find((x) => x.id === b.id);
+        if (!now) throw new Error("هذا الحجز انحذف.");
+        if (amount > remainingOf(now)) throw new Error("المبلغ أكبر من المتبقي (" + money(remainingOf(now)) + ").");
+        await updateBooking(now, { paid: Math.round(((Number(now.paid) || 0) + amount) * 100) / 100 });
+        toast(remainingOf(now) ? "تسجّلت الدفعة. المتبقي " + money(remainingOf(now)) + "." : "تسجّلت الدفعة، والحجز مدفوع بالكامل ✅");
+        render(); openBookingDetail(b.id);
+      } catch (err) { toast(err.message); }
+    });
   });
 }
 
@@ -1224,25 +1305,26 @@ function openOwnerSign(b) {
   $("#own-save", modal).addEventListener("click", async () => {
     if (!padCtl.isDirty()) { toast("وقّع أولًا في المربع."); return; }
     if (!$("#own-accept", modal).checked) { toast("لازم يوافق الزبون على الشروط."); return; }
-    await applyOwnerSignature(b, padCtl.dataUrl(), "owner");
+    await busy($("#own-save", modal), () => applyOwnerSignature(b, padCtl.dataUrl(), "owner"));
   });
 }
 
 /* ---------- إغلاق أيام ---------- */
 function openBlockForm() {
+  const today = opDay(), current = state.blocks.filter((bl) => bl.to_date > today).sort((x, y) => x.from_date.localeCompare(y.from_date));
   const modal = openModal("إغلاق أيام (صيانة / استخدام خاص)",
     '<form id="bl-form"><label class="f">الوحدة</label><select id="bl-unit">' +
     UNITS.map((u) => '<option value="' + u + '">كنف ' + u + "</option>").join("") + "</select>" +
-    '<div class="grid cols2"><div><label class="f">من تاريخ</label>' + dateField("bl-from", todayISO()) + "</div>" +
-    '<div><label class="f">إلى تاريخ (يوم الفتح)</label>' + dateField("bl-to", addDays(todayISO(), 1)) + "</div></div>" +
-    '<p class="hint">مثال: إغلاق يوم واحد بتاريخ 10 يعني من 10 إلى 11.</p>' +
+    '<div class="grid cols2"><div><label class="f">أول يوم مغلق</label>' + dateField("bl-from", todayISO()) + "</div>" +
+    '<div><label class="f">آخر يوم مغلق</label>' + dateField("bl-to", todayISO()) + "</div></div>" +
+    '<p class="hint">ليوم واحد خل التاريخين نفس اليوم.</p>' +
     '<label class="f">السبب</label><input type="text" id="bl-reason" placeholder="صيانة، استخدام خاص…">' +
     '<div class="btnrow"><button class="btn" type="submit">إغلاق</button>' +
     '<button class="btn ghost" type="button" id="bl-cancel">رجوع</button></div></form>' +
-    (state.blocks.length
-      ? "<h3>الأيام المغلقة</h3>" + state.blocks.map((bl) =>
+    (current.length
+      ? "<h3>الأيام المغلقة</h3>" + current.map((bl) =>
           '<div class="booking"><div class="row"><div><b>كنف ' + bl.unit + "</b>" +
-          '<div class="meta">' + fmtGreg(bl.from_date) + " ← " + fmtGreg(bl.to_date) +
+          '<div class="meta">' + (addDays(bl.from_date, 1) === bl.to_date ? fmtGreg(bl.from_date) : "من " + fmtGreg(bl.from_date) + "<br>إلى " + fmtGreg(addDays(bl.to_date, -1))) +
           (bl.reason ? "<br>" + esc(bl.reason) : "") + "</div></div>" +
           '<button class="btn small danger" data-del-block="' + bl.id + '">فتح</button></div></div>').join("")
       : "")
@@ -1250,30 +1332,36 @@ function openBlockForm() {
   bindDateFields(modal);
   $("#bl-cancel", modal).addEventListener("click", requestClose);
   $$("[data-del-block]", modal).forEach((btn) => btn.addEventListener("click", async () => {
+    if (!confirm("فتح هذه الأيام للحجز؟")) return;
     try {
       await Store.deleteBlock(btn.dataset.delBlock);
       state.blocks = state.blocks.filter((x) => x.id !== btn.dataset.delBlock);
       toast("فُتحت الأيام."); render(); openBlockForm();
     } catch (e) { toast(e.message); }
   }));
-  $("#bl-form", modal).addEventListener("submit", async (e) => {
-    e.preventDefault();
+  $("#bl-from", modal).addEventListener("change", () => { // آخر يوم يتبع أول يوم
+    const f = $("#bl-from", modal), t = $("#bl-to", modal);
+    if (f.value && t.value < f.value) { t.value = f.value; t.dispatchEvent(new Event("change")); }
+  });
+  $("#bl-form", modal).addEventListener("submit", (e) => { e.preventDefault(); busy($("#bl-form button[type=submit]", modal), async () => {
     const unit = Number($("#bl-unit", modal).value);
     const from = $("#bl-from", modal).value;
-    const to = $("#bl-to", modal).value;
-    if (!(to > from)) { toast("تاريخ الفتح لازم يكون بعد تاريخ الإغلاق."); return; }
+    const last = $("#bl-to", modal).value;
+    if (!from || !last || last < from) { toast("آخر يوم لازم يكون نفس أول يوم أو بعده."); return; }
+    const to = addDays(last, 1); // نحفظ يوم الفتح
     const conflict = findConflict(unit, from, to, null);
     if (conflict && conflict.type === "booking") {
       toast("لا يمكن الإغلاق: يوجد حجز لـ" + conflict.item.guest_name + " في هذه التواريخ.");
       return;
     }
+    if (conflict) { toast("هذه الأيام أو بعضها مغلقة أصلًا."); return; }
     const bl = { id: uid(), unit, from_date: from, to_date: to, reason: $("#bl-reason", modal).value.trim() };
     try {
       const saved = await Store.saveBlock(bl);
       state.blocks.push(Object.assign({}, bl, saved, { _exists: true }));
       toast("أُغلقت الأيام."); render(); openBlockForm();
     } catch (err) { toast(err.message); }
-  });
+  }); });
 }
 
 /* ---------- المزيد: تثبيت، استيراد، إغلاق ---------- */
@@ -1281,7 +1369,7 @@ let deferredInstall = null;
 window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferredInstall = e; });
 
 function renderMore() {
-  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true; // مثبّت أصلًا
   renderShell(
     (state.user ? '<div class="card"><h2>حسابي</h2><p class="hint">' + esc(state.user.email || "") + "<br>الصلاحية: <b>" + ROLE_AR[state.role] +
       '</b></p><div class="btnrow"><button class="btn danger small" id="m-logout">تسجيل الخروج</button></div></div>' : "") +
@@ -1291,7 +1379,17 @@ function renderMore() {
     (isOwner() ? '<div class="card"><h2>إغلاق أيام للصيانة</h2>' +
     '<p class="hint">أغلق أيامًا لكنف 1 أو كنف 2 فتظهر «مغلق» في التقويم ويُمنع الحجز فيها.</p>' +
     '<div class="btnrow"><button class="btn secondary" id="more-block">إدارة الإغلاق</button></div></div>' : "") +
-    '<div class="card"><h2>تثبيت التطبيق على الشاشة</h2>' +
+    (!isOwner() ? "" : '<div class="card"><h2>إيراد الحجوزات</h2>' +
+    '<p class="hint">ملف إكسل فيه الإيراد لكل شهر ولكل وحدة، ومعه صفحة بجميع الحجوزات.</p>' +
+    '<div class="btnrow"><button class="btn" id="m-revenue">💰 إيراد الحجوزات</button></div></div>') +
+
+    (!isOwner() ? "" : '<div class="card"><h2>استيراد الحجوزات (CSV)</h2>' +
+    '<p class="hint">صدّر حجوزاتك من نظامك الحالي بصيغة CSV ثم ارفع الملف هنا. الأعمدة المتوقعة: ' +
+    'الاسم، الجوال، الوحدة، تاريخ الدخول، الليالي أو تاريخ الخروج، الإجمالي، المدفوع، المصدر، الهوية، الجنسية. ' +
+    'بنعاين النتيجة أولًا ونرفض المتعارض والمكرر قبل الحفظ.</p>' +
+    '<input type="file" id="csv-file" accept=".csv,text/csv">' +
+    '<div id="csv-preview"></div></div>') +
+    (standalone ? "" : '<details class="card more"' + (deferredInstall ? " open" : "") + '><summary>📲 تثبيت التطبيق على الشاشة</summary>' +
     (deferredInstall
       ? '<p class="hint">جهازك يدعم التثبيت المباشر.</p><div class="btnrow"><button class="btn" id="install-btn">تثبيت تطبيق كنف</button></div>'
       : "") +
@@ -1304,32 +1402,15 @@ function renderMore() {
     "<li>افتح رابط التطبيق في <b>Chrome</b>.</li>" +
     "<li>إذا ظهر تنبيه <b>تثبيت التطبيق</b> اضغطه، أو من قائمة ⋮ اختر <b>تثبيت التطبيق / إضافة إلى الشاشة الرئيسية</b>.</li>" +
     "<li>أكّد التثبيت، وبتظهر أيقونة كنف على شاشتك.</li></ol>" +
-    '<p class="hint">التحديثات تنزل على نفس الرابط والأيقونة، ما تحتاج تثبيت من جديد.</p></div>' +
-
-    (!isOwner() ? "" : '<div class="card"><h2>إيراد الحجوزات</h2>' +
-    '<p class="hint">ملف إكسل فيه الإيراد لكل شهر ولكل وحدة، ومعه صفحة بجميع الحجوزات.</p>' +
-    '<div class="btnrow"><button class="btn" id="m-revenue">💰 إيراد الحجوزات</button></div></div>') +
-
-    (!isOwner() ? "" : '<div class="card"><h2>استيراد الحجوزات (CSV)</h2>' +
-    '<p class="hint">صدّر حجوزاتك من نظامك الحالي بصيغة CSV ثم ارفع الملف هنا. الأعمدة المتوقعة: ' +
-    'الاسم، الجوال، الوحدة، تاريخ الدخول، الليالي أو تاريخ الخروج، الإجمالي، المدفوع، المصدر، الهوية، الجنسية. ' +
-    'بنعاين النتيجة أولًا ونرفض المتعارض والمكرر قبل الحفظ.</p>' +
-    '<input type="file" id="csv-file" accept=".csv,text/csv">' +
-    '<div id="csv-preview"></div></div>') +
-
-    (!canEdit() ? "" : '<div class="card"><h2>التوقيت والتأمين</h2>' +
-    '<p class="hint">الدخول الساعة ' + fmtTime(state.settings.checkin_time) + " والخروج " + fmtTime(state.settings.checkout_time) +
-    " فجر اليوم التالي، ولا يوجد مبيت. " +
-    "التأمين المسترد الافتراضي " + money(state.settings.default_security) + " وقابل للتعديل لكل حجز.</p></div>" +
-
-    '<div class="card"><h2>كيف يوقّع الزبون؟</h2>' +
-    '<p class="hint">من تفاصيل أي حجز اضغط «إرسال العقد واتساب»، وبيروح رابط عقد خاص بهذا الحجز داخل الرسالة الأولى. ' +
-    "الزبون يفتحه فيشوف عقده وحده ويوقّع بإصبعه بدون أي رقم أو رمز، وبمجرد توقيعه يصير الحجز مؤكدًا عندك تلقائيًا.</p></div>")
+    '<p class="hint">التحديثات تنزل على نفس الرابط والأيقونة، ما تحتاج تثبيت من جديد.</p></details>') +
+    (!canEdit() ? "" : '<details class="card more"><summary>❓ كيف يوقّع الزبون؟</summary>' +
+    '<p class="hint">من تفاصيل أي حجز اضغط «إرسال العقد»، ويروح للزبون رابط عقده الخاص. ' +
+    "يفتحه ويوقّع بإصبعه بدون أي رقم أو رمز، وبمجرد توقيعه يصير الحجز مؤكدًا عندك تلقائيًا.</p></details>")
   );
   bindWaSwitch(document);
   if (isOwner()) $("#m-revenue").addEventListener("click", (e) => busy(e.currentTarget, exportRevenue));
   const lo = $("#m-logout");
-  if (lo) lo.addEventListener("click", logout);
+  if (lo) lo.addEventListener("click", () => { if (confirm("تسجيل الخروج من هذا الجهاز؟")) logout(); });
   const ib = $("#install-btn");
   if (ib) ib.addEventListener("click", async () => {
     if (!deferredInstall) return;
@@ -1342,7 +1423,6 @@ function renderMore() {
     $("#more-block").addEventListener("click", openBlockForm);
     $("#csv-file").addEventListener("change", handleCsvFile);
   }
-  if (isIOS && !deferredInstall) { /* الدليل النصي أعلاه يكفي */ }
 }
 
 /* ---------- استيراد CSV ---------- */
@@ -1377,9 +1457,10 @@ function mapCsvRow(headers, cells) {
     }
     return "";
   };
-  const num = (v) => Number(String(v).replace(/[^\d.]/g, "")) || 0;
+  const num = (v) => Number(arDigits(v).replace("٫", ".").replace(/[^\d.]/g, "")) || 0;
   const unitRaw = get(["الوحدة", "unit", "المنتجع"]);
-  const unit = /2|٢/.test(unitRaw) ? 2 : 1;
+  const two = /2|٢|ثاني/.test(unitRaw), one = /1|١|اول|أول/.test(unitRaw);
+  const unit = two === one ? 0 : two ? 2 : 1; // غير واضحة: ما نخمّن
   let checkin = get(["الدخول", "checkin", "check-in", "من تاريخ", "التاريخ"]);
   checkin = normalizeDate(checkin);
   let checkout = normalizeDate(get(["الخروج", "checkout", "check-out", "إلى تاريخ"]));
@@ -1420,7 +1501,9 @@ function normalizeDate(v) {
 async function handleCsvFile(e) {
   const file = e.target.files[0];
   if (!file) return;
-  const text = await file.text();
+  const bytes = await file.arrayBuffer();
+  let text = new TextDecoder("utf-8").decode(bytes);
+  if (text.includes("\uFFFD")) text = new TextDecoder("windows-1256").decode(bytes); // ملف إكسل عربي قديم
   const rows = parseCsv(text);
   const box = $("#csv-preview");
   if (rows.length < 2) { box.innerHTML = '<p class="hint">الملف فاضي أو بدون صفوف بيانات.</p>'; return; }
@@ -1432,6 +1515,7 @@ async function handleCsvFile(e) {
     if (!c.guest_name || !c.checkin || !c.checkout || !(c.checkout > c.checkin)) {
       rejected.push({ c, why: "بيانات ناقصة (اسم/تاريخ)" }); continue;
     }
+    if (!c.unit) { rejected.push({ c, why: "الوحدة غير واضحة" }); continue; }
     const dup = pool.some((b) => b.status !== "cancelled" && b.unit === c.unit &&
       b.checkin === c.checkin && normalizePhone(b.phone) === normalizePhone(c.phone));
     if (dup) { rejected.push({ c, why: "مكرر" }); continue; }
@@ -1457,6 +1541,7 @@ async function handleCsvFile(e) {
     btn.disabled = true;
     let ok = 0;
     for (const c of accepted) {
+      btn.textContent = "جارٍ الاستيراد… " + ok + " من " + accepted.length;
       try {
         const token = newToken();
         c.sign_token = token; c.token_hash = await sha256hex(token);
@@ -1465,7 +1550,7 @@ async function handleCsvFile(e) {
         ok++;
       } catch (err) { /* تعارض من قاعدة البيانات: نتجاوزه */ }
     }
-    toast("استُورد " + ok + " حجز.");
+    toast("استُورد " + ok + " حجز." + (ok < accepted.length ? " وما دخل " + (accepted.length - ok) + "، ارفع نفس الملف مرة ثانية لإكمالها." : ""));
     state.tab = "bookings"; render();
   });
 }
@@ -1654,30 +1739,28 @@ function renderSettings() {
     pushCard() +
     (SUPA_ON ? '<div class="card"><h2>حفظ العقود في جوجل درايف</h2><div id="drive-box"><p class="hint">جارٍ التحميل…</p></div></div>' : "") +
     '<div class="card"><h2>إعدادات العقد والتشغيل</h2>' +
-    '<div class="grid cols2"><div><label class="f">وقت الدخول</label><input type="text" id="s-checkin" dir="ltr" style="text-align:left" value="' + esc(s.checkin_time) + '"><p class="hint">بصيغة 24 ساعة، مثال 15:00</p></div>' +
-    '<div><label class="f">وقت الخروج</label><input type="text" id="s-checkout" dir="ltr" style="text-align:left" value="' + esc(s.checkout_time) + '"><p class="hint">مثال 03:00 فجر اليوم التالي</p></div></div>' +
+    '<div class="grid cols2"><div><label class="f">وقت الدخول</label><input type="time" id="s-checkin" required value="' + esc(s.checkin_time) + '"></div>' +
+    '<div><label class="f">وقت الخروج</label><input type="time" id="s-checkout" required value="' + esc(s.checkout_time) + '"><p class="hint">فجر اليوم التالي</p></div></div>' +
     '<label class="f">التأمين المسترد الافتراضي (ريال)</label><input type="number" id="s-security" min="0" value="' + esc(s.default_security) + '">' +
     '<label class="f">الشروط والأحكام بالعربية (كل بند في سطر)</label><textarea id="s-terms-ar" style="min-height:260px">' + esc(s.terms_ar) + "</textarea>" +
     '<label class="f">Terms and Conditions (one clause per line)</label><textarea id="s-terms-en" dir="ltr" style="min-height:220px;text-align:left">' + esc(s.terms_en) + "</textarea>" +
     '<div class="btnrow"><button class="btn" id="s-save">حفظ الإعدادات</button></div></div>' +
 
-    '<div class="card"><h2>ربط قاعدة البيانات</h2>' +
-    (SUPA_ON
-      ? '<p class="hint">✅ التطبيق مربوط بقاعدة بيانات Supabase، والبيانات محفوظة سحابيًا وروابط العقود تعمل للزبائن فعليًا.</p>' +
-        (state.user ? '<p class="hint">مسجل دخولك بـ: ' + esc(state.user.email || "") + '</p>' +
-          '<div class="btnrow"><button class="btn danger" id="s-logout">تسجيل الخروج</button></div>' : "")
-      : '<p class="hint">التطبيق الآن في <b>الوضع التجريبي المحلي</b>. للتفعيل الحقيقي:</p>' +
+    (SUPA_ON ? "" : '<div class="card"><h2>ربط قاعدة البيانات</h2>' +
+      '<p class="hint">التطبيق الآن في <b>الوضع التجريبي المحلي</b>. للتفعيل الحقيقي:</p>' +
         '<ol class="steps"><li>أنشئ مشروعًا مجانيًا في Supabase.</li>' +
         "<li>شغّل ملف <code>supabase/schema.sql</code> في SQL Editor.</li>" +
         "<li>أنشئ مستخدم المالك من Authentication، وأوقف التسجيل العام.</li>" +
         "<li>الصق Project URL ومفتاح anon العام في ملف <code>config.js</code> ثم أعد النشر.</li></ol>" +
-        '<p class="hint">الخطوات بالتفصيل في ملف README داخل المستودع. مفتاح anon عام والحماية من سياسات RLS، ولا تضع مفتاح service_role أبدًا.</p>') +
-    "</div>"
+        '<p class="hint">الخطوات بالتفصيل في ملف README داخل المستودع. مفتاح anon عام والحماية من سياسات RLS، ولا تضع مفتاح service_role أبدًا.</p></div>')
   );
+  settingsDirty = false;
+  ["s-checkin", "s-checkout", "s-security", "s-terms-ar", "s-terms-en"].forEach((id) => $("#" + id).addEventListener("input", () => { settingsDirty = true; }));
   $("#st-add").addEventListener("click", () => openStaffForm(null));
   if (SUPA_ON) fillDrive();
   fillStaff();
-  $("#s-save").addEventListener("click", async () => {
+  $("#s-save").addEventListener("click", (e) => busy(e.currentTarget, async () => {
+    if (!$("#s-terms-ar").value.trim() || !$("#s-terms-en").value.trim()) { toast("الشروط ما يصير تكون فاضية."); return; }
     const next = {
       terms_ar: $("#s-terms-ar").value,
       terms_en: $("#s-terms-en").value,
@@ -1688,19 +1771,23 @@ function renderSettings() {
     try {
       await Store.saveSettings(next);
       state.settings = next;
+      settingsDirty = false;
       toast("حُفظت الإعدادات.");
-      render();
     } catch (e) { toast(e.message); }
-  });
-  const lo = $("#s-logout");
-  if (lo) lo.addEventListener("click", logout);
+  }));
 }
 
 /* ---------- صفحة الزبون (رابط العقد) ---------- */
 async function renderGuest(token) {
   $("#app").innerHTML = '<main class="wrap"><div class="empty">جارٍ تحميل عقدك…</div></main>';
   let c = null;
-  try { c = await Store.getContract(token); } catch (e) { c = null; }
+  try { c = await Store.getContract(token); }
+  catch (e) { // انقطاع النت غير الرابط الملغي
+    $("#app").innerHTML = '<main class="wrap"><div class="card" style="text-align:center">' + logoHtml() +
+      '<h2>تعذّر فتح العقد</h2><p class="hint">تأكد من الإنترنت ثم أعد المحاولة. رابطك ما تغيّر.</p><button class="btn" id="g-retry">إعادة المحاولة</button></div></main>';
+    $("#g-retry").addEventListener("click", () => renderGuest(token));
+    return;
+  }
   if (!c) {
     $("#app").innerHTML = '<main class="wrap"><div class="card" style="text-align:center">' + logoHtml() +
       "<h2>رابط العقد غير صالح</h2><p class='hint'>يمكن أن الرابط أُلغي أو صدر رابط جديد بدلًا منه. " +
@@ -1738,6 +1825,10 @@ async function renderGuest(token) {
       renderGuest(token);
       toast("تم التوقيع وصار حجزك مؤكدًا 🌿");
     } catch (e) {
+      // ممكن التوقيع وصل وانقطع الرد: نتأكد قبل ما نطلبه يوقّع مرة ثانية
+      let now = null;
+      try { now = await Store.getContract(token); } catch (e2) { /* بدون نت */ }
+      if (now && now.signature) { renderGuest(token); toast("عقدك موقّع وحجزك مؤكد 🌿"); return; }
       btn.disabled = false; btn.textContent = "توقيع وتأكيد الحجز";
       toast(e.message);
     }
@@ -1821,6 +1912,9 @@ async function sync() {
 function startSync() {
   setInterval(sync, 45000);
   document.addEventListener("visibilitychange", sync);
+  const net = () => { document.body.classList.toggle("offline", !navigator.onLine); if (navigator.onLine) sync(); };
+  addEventListener("online", net); addEventListener("offline", net);
+  document.body.classList.toggle("offline", !navigator.onLine);
 }
 function renderOffline() {
   $("#app").innerHTML = '<main class="wrap"><div class="card" style="text-align:center"><h2>تعذّر تحميل الحجوزات</h2>' +
