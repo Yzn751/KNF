@@ -682,8 +682,8 @@ function renderHome() {
     return '<button class="card unit-tile" data-tile="' + unit + '"><span class="tile-top"><b>كنف ' + unit + '</b><span class="pill ' + pill + '">' +
       (st.kind === "free" ? "متاح" : st.kind === "closed" ? "مغلق" : st.kind === "confirmed" ? "محجوز" : "معلّق") + "</span></span>" +
       "<span class='tile-name'>" + (st.booking ? esc(st.booking.guest_name) : st.kind === "closed" ? esc(st.block.reason || "مغلق") : "فاضي اليوم") + "</span>" +
-      (st.booking && remainingOf(st.booking) ? '<span class="due">باقي ' + money(remainingOf(st.booking)) + "</span>" : "") +
-      '<span class="hint">' + (next ? "القادم: " + esc(fmtGreg(next.checkin).replace(/ \d{4}$/, "")) : "لا يوجد حجز قادم") + "</span></button>";
+      (st.booking && remainingOf(st.booking) ? '<span class="due">باقي على العميل:<br>' + money(remainingOf(st.booking)) + "</span>" : "") +
+      '<span class="hint">' + (next ? "الحجز القادم:<br>" + esc(fmtGreg(next.checkin).replace(/ \d{4}$/, "")) : "لا يوجد حجز قادم") + "</span></button>";
   };
   const unsigned = active.filter((b) => FILTERS.sign[1](b, today)).length;
   const upRow = (b) => {
@@ -691,7 +691,7 @@ function renderHome() {
     const when = left === 1 ? "بكرة" : left === 2 ? "بعد بكرة" : left <= 10 ? "بعد " + left + " أيام" : "بعد " + left + " يوم";
     return '<button class="up-row" data-open-booking="' + b.id + '"><span class="up-date"><b>' + d.getDate() + "</b><small>" + esc(MON_FMT.format(d)) + "</small></span>" +
       '<span class="up-main"><b>' + esc(b.guest_name) + '</b><small>كنف ' + b.unit + " · " + esc(DAY_FMT.format(d)) + " · " + when + "</small>" +
-      (remainingOf(b) ? '<small class="due">باقي ' + money(remainingOf(b)) + "</small>" : "") + "</span>" +
+      (remainingOf(b) ? '<small class="due">باقي على العميل ' + money(remainingOf(b)) + "</small>" : "") + "</span>" +
       '<span class="pill ' + b.status + '">' + (b.status === "confirmed" ? "مؤكد" : "ما وقّع") + "</span></button>";
   };
   renderShell(
