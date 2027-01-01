@@ -790,6 +790,35 @@ function renderBookings() {
 async function exportBookings() {
   const list = filteredBookings();
   if (!list.length) { toast("ما فيه حجوزات للتصدير."); return; }
+  await KnfPdf.save(KnfXlsx.build([bookingsSheet(list)]), "حجوزات كنف " + todayISO() + ".xlsx");
+}
+/* إيراد الحجوزات: ملف إكسل فيه الإيراد لكل شهر، ومعه صفحة بجميع الحجوزات — للمالك فقط */
+async function exportRevenue() {
+  if (!state.bookings.length) { toast("ما فيه حجوزات بعد."); return; }
+  const list = state.bookings.slice().sort((a, b) => a.checkin.localeCompare(b.checkin));
+  await KnfPdf.save(KnfXlsx.build([revenueSheet(list), bookingsSheet(list)]), "إيراد كنف " + todayISO() + ".xlsx");
+}
+// الشهر هو شهر الدخول. الملغي لا يدخل في الإيراد، ومبلغه المدفوع في عمود مستقل
+function revenueSheet(list) {
+  const months = new Map();
+  list.forEach((b) => {
+    const k = b.checkin.slice(0, 7);
+    if (!months.has(k)) months.set(k, [0, 0, 0, 0, 0, 0, 0, 0]);
+    const m = months.get(k), total = Number(b.total) || 0, paid = Number(b.paid) || 0;
+    if (b.status === "cancelled") { m[7] += paid; return; }
+    m[0] += 1; m[1] += nightsOf(b); m[b.unit === 2 ? 3 : 2] += total; m[4] += total; m[5] += paid; m[6] += Math.max(0, total - paid);
+  });
+  const keys = Array.from(months.keys()).sort();
+  const num = (title, width) => ({ title, width, type: "number" });
+  return {
+    name: "الإيراد",
+    columns: [{ title: "الشهر", width: 18 }, num("عدد الحجوزات", 14), num("الليالي", 10), num("إيراد كنف 1", 14), num("إيراد كنف 2", 14),
+      num("إجمالي الإيراد", 16), num("المدفوع", 14), num("المتبقي", 14), num("مدفوع من حجوزات ملغية", 24)],
+    rows: keys.map((k) => [MONTH_FMT.format(parseDate(k + "-01"))].concat(months.get(k))),
+    total: ["المجموع"].concat([0, 1, 2, 3, 4, 5, 6, 7].map((i) => keys.reduce((n, k) => n + months.get(k)[i], 0)))
+  };
+}
+function bookingsSheet(list) {
   const columns = [
     { title: "الاسم", width: 26 }, { title: "الجوال", width: 14 }, { title: "الهوية", width: 14 }, { title: "الجنسية", width: 12 },
     { title: "الوحدة", width: 10 }, { title: "الدخول", width: 13, type: "date" }, { title: "الخروج", width: 13, type: "date" },
@@ -803,7 +832,7 @@ async function exportBookings() {
       total, paid, Math.max(0, total - paid), Number(b.security_deposit) || 0,
       { pending: "معلّق", confirmed: "مؤكد", cancelled: "ملغي" }[b.status] || b.status, b.source, b.notes];
   });
-  await KnfPdf.save(KnfXlsx.build("الحجوزات", columns, rows), "حجوزات كنف " + todayISO() + ".xlsx");
+  return { name: "الحجوزات", columns, rows };
 }
 // نرسم 30 حجزًا فقط في كل مرة حتى لا يعلّق الجوال
 function filteredBookings() {
@@ -1234,6 +1263,10 @@ function renderMore() {
     "<li>أكّد التثبيت، وبتظهر أيقونة كنف على شاشتك.</li></ol>" +
     '<p class="hint">التحديثات تنزل على نفس الرابط والأيقونة، ما تحتاج تثبيت من جديد.</p></div>' +
 
+    (!isOwner() ? "" : '<div class="card"><h2>إيراد الحجوزات</h2>' +
+    '<p class="hint">ملف إكسل فيه الإيراد لكل شهر ولكل وحدة، ومعه صفحة بجميع الحجوزات.</p>' +
+    '<div class="btnrow"><button class="btn" id="m-revenue">💰 إيراد الحجوزات</button></div></div>') +
+
     (!isOwner() ? "" : '<div class="card"><h2>استيراد الحجوزات (CSV)</h2>' +
     '<p class="hint">صدّر حجوزاتك من نظامك الحالي بصيغة CSV ثم ارفع الملف هنا. الأعمدة المتوقعة: ' +
     'الاسم، الجوال، الوحدة، تاريخ الدخول، الليالي أو تاريخ الخروج، الإجمالي، المدفوع، المصدر، الهوية، الجنسية. ' +
@@ -1251,6 +1284,7 @@ function renderMore() {
     "الزبون يفتحه فيشوف عقده وحده ويوقّع بإصبعه بدون أي رقم أو رمز، وبمجرد توقيعه يصير الحجز مؤكدًا عندك تلقائيًا.</p></div>")
   );
   bindWaSwitch(document);
+  if (isOwner()) $("#m-revenue").addEventListener("click", (e) => busy(e.currentTarget, exportRevenue));
   const lo = $("#m-logout");
   if (lo) lo.addEventListener("click", logout);
   const ib = $("#install-btn");

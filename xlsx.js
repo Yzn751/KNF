@@ -40,47 +40,56 @@ const KnfXlsx = (() => {
     return new Blob(parts.concat(dir, [end]), { type: TYPE });
   }
 
-  /* columns: [{ title, width, type: "text" | "number" | "date" }]، rows: مصفوفات بنفس الترتيب */
-  function build(sheetName, columns, rows) {
-    const cell = (v, c, r, type) => {
+  /* sheets: [{ name, columns: [{ title, width, type: "text" | "number" | "date" }], rows, total }]
+     rows مصفوفات بنفس ترتيب الأعمدة، و total صف إجمالي اختياري بخط عريض */
+  function sheetXml({ columns, rows, total }) {
+    const cell = (v, c, r, type, bold) => {
       const ref = col(c) + r;
       if (v === null || v === undefined || v === "") return "";
-      if (type === "number" && Number.isFinite(Number(v))) return '<c r="' + ref + '" s="2"><v>' + Number(v) + "</v></c>";
+      if (type === "number" && Number.isFinite(Number(v))) return '<c r="' + ref + '" s="' + (bold ? 6 : 2) + '"><v>' + Number(v) + "</v></c>";
       if (type === "date" && serial(v) !== null) return '<c r="' + ref + '" s="3"><v>' + serial(v) + "</v></c>";
-      return '<c r="' + ref + '" s="' + (type === "head" ? 1 : 4) + '" t="inlineStr"><is><t xml:space="preserve">' + x(v) + "</t></is></c>";
+      return '<c r="' + ref + '" s="' + (type === "head" ? 1 : bold ? 5 : 4) + '" t="inlineStr"><is><t xml:space="preserve">' + x(v) + "</t></is></c>";
     };
-    const last = col(columns.length - 1) + (rows.length + 1);
-    const sheet = HEAD + '<worksheet xmlns="' + NS + 'spreadsheetml/2006/main"><sheetViews><sheetView rightToLeft="1" workbookViewId="0">' +
+    return HEAD + '<worksheet xmlns="' + NS + 'spreadsheetml/2006/main"><sheetViews><sheetView rightToLeft="1" workbookViewId="0">' +
       '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>' +
       columns.map((c, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + (c.width || 14) + '" customWidth="1"/>').join("") + "</cols><sheetData>" +
       '<row r="1">' + columns.map((c, i) => cell(c.title, i, 1, "head")).join("") + "</row>" +
       rows.map((row, r) => '<row r="' + (r + 2) + '">' + row.map((v, i) => cell(v, i, r + 2, columns[i].type)).join("") + "</row>").join("") +
-      '</sheetData><autoFilter ref="A1:' + last + '"/></worksheet>';
+      (total ? '<row r="' + (rows.length + 2) + '">' + total.map((v, i) => cell(v, i, rows.length + 2, columns[i].type, true)).join("") + "</row>" : "") +
+      '</sheetData><autoFilter ref="A1:' + lastCell(columns, rows) + '"/></worksheet>';
+  }
+  const lastCell = (columns, rows) => col(columns.length - 1) + (rows.length + 1);
+  function build(sheets) {
     const styles = HEAD + '<styleSheet xmlns="' + NS + 'spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/></numFmts>' +
-      '<fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Arial"/></font></fonts>' +
-      '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' +
-      '<fill><patternFill patternType="solid"><fgColor rgb="FF6B4A2F"/><bgColor indexed="64"/></patternFill></fill></fills>' +
+      '<fonts count="3"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font></fonts>' +
+      '<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' +
+      '<fill><patternFill patternType="solid"><fgColor rgb="FF6B4A2F"/><bgColor indexed="64"/></patternFill></fill>' +
+      '<fill><patternFill patternType="solid"><fgColor rgb="FFF3E7D3"/><bgColor indexed="64"/></patternFill></fill></fills>' +
       '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
-      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5">' +
+      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="7">' +
       '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
       '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>' +
       '<xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
       '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
       '<xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
+      '<xf numFmtId="49" fontId="2" fillId="3" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/>' +
+      '<xf numFmtId="3" fontId="2" fillId="3" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/>' +
       '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
     const main = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
     return zip([
       ["[Content_Types].xml", HEAD + '<Types xmlns="' + NS + 'package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
         '<Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="' + main + 'sheet.main+xml"/>' +
-        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="' + main + 'worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="' + main + 'styles+xml"/></Types>'],
+        sheets.map((s, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="' + main + 'worksheet+xml"/>').join("") + '<Override PartName="/xl/styles.xml" ContentType="' + main + 'styles+xml"/></Types>'],
       ["_rels/.rels", HEAD + '<Relationships xmlns="' + NS + 'package/2006/relationships"><Relationship Id="rId1" Type="' + NS + 'officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
-      ["xl/workbook.xml", HEAD + '<workbook xmlns="' + NS + 'spreadsheetml/2006/main" xmlns:r="' + NS + 'officeDocument/2006/relationships"><bookViews><workbookView/></bookViews><sheets><sheet name="' + x(sheetName) + '" sheetId="1" r:id="rId1"/></sheets>' +
-        '<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">\'' + x(sheetName) + "'!$A$1:$" + last.replace(/(\d+)$/, "$$$1") + "</definedName></definedNames></workbook>"],
-      ["xl/_rels/workbook.xml.rels", HEAD + '<Relationships xmlns="' + NS + 'package/2006/relationships"><Relationship Id="rId1" Type="' + NS + 'officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
-        '<Relationship Id="rId2" Type="' + NS + 'officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'],
-      ["xl/styles.xml", styles],
-      ["xl/worksheets/sheet1.xml", sheet]
-    ]);
+      ["xl/workbook.xml", HEAD + '<workbook xmlns="' + NS + 'spreadsheetml/2006/main" xmlns:r="' + NS + 'officeDocument/2006/relationships"><bookViews><workbookView/></bookViews><sheets>' +
+        sheets.map((s, i) => '<sheet name="' + x(s.name) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join("") + "</sheets>" +
+        "<definedNames>" + sheets.map((s, i) => '<definedName name="_xlnm._FilterDatabase" localSheetId="' + i + '" hidden="1">\'' + x(s.name) + "'!$A$1:$" +
+          lastCell(s.columns, s.rows).replace(/(\d+)$/, "$$$1") + "</definedName>").join("") + "</definedNames></workbook>"],
+      ["xl/_rels/workbook.xml.rels", HEAD + '<Relationships xmlns="' + NS + 'package/2006/relationships">' +
+        sheets.map((s, i) => '<Relationship Id="rId' + (i + 1) + '" Type="' + NS + 'officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join("") +
+        '<Relationship Id="rId' + (sheets.length + 1) + '" Type="' + NS + 'officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'],
+      ["xl/styles.xml", styles]
+    ].concat(sheets.map((s, i) => ["xl/worksheets/sheet" + (i + 1) + ".xml", sheetXml(s)])));
   }
   return { build };
 })();
