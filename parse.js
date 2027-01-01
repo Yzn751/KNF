@@ -30,6 +30,9 @@ const KnfParse = (function () {
   Object.keys(LABELS).forEach((f) => LABELS[f].forEach((l) => ALL.push([f, l])));
   ALL.sort((a, b) => b[1].length - a[1].length);
 
+  // كنف 1، كنف: 1، كنف رقم (2)، الوحدة 2، كنف الثاني… وليس «كنف 2/3» أو «كنف 2 فبراير» لأنها تواريخ
+  const UNIT = new RegExp("(?<!\\p{L})(?:[وبل]|ال|بال|لل|وال)?(?:كنف|knf|kana?f|وحده|قسم|استراحه|شاليه|منتجع|unit)(?:[\\s:=\\-#().\\/،,]|(?:ال)?(?:رقم|وحده|قسم)(?!\\p{L}))*" +
+    "([12](?!\\d|\\s*\\/\\s*\\d|\\.\\d|-\\d{1,2}-\\d|\\s*(?:ليالي|ايام|الف|" + Object.keys(MONTHS).concat(Object.keys(HIJRI)).join("|") + "))|(?:الاول[هىي]?|اول|واحده?|one|الثاني[هة]?|ثاني|اثنين|ثنين|اتنين|two)(?!\\p{L}))", "gu");
   const digits = (s) => s.replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/[۰-۹]/g, (d) => "۰۱۲۳۴۵۶۷۸۹".indexOf(d));
   const clean = (s) => digits(String(s)).replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069\u0640\u064b-\u0652*_~]/g, "").replace(/\u00a0/g, " ").replace(/[\u06cc\u0649](?=[\p{L}])/gu, "ي").replace(/\u06a9/g, "ك");
   // نفس الطول دائمًا حتى تبقى مواقع النص صحيحة
@@ -77,7 +80,7 @@ const KnfParse = (function () {
   }
   /* field: النص قيمة خانة تاريخ. النتيجة فيها weak إذا كانت من اسم اليوم أو «بكرة» فقط، فيغلبها أي تاريخ صريح */
   function dates(text, today, field) {
-    const s = fixMonths(norm(clean(text)).replace(/\\/g, "/")), out = [];
+    const s = fixMonths(norm(clean(text)).replace(/\\/g, "/").replace(UNIT, (x) => " ".repeat(x.length))), out = [];
     let weak = false;
     const add = (i, v) => { if (v) out.push([i, v]); };
     const dm = (d, m) => (m > 12 && d <= 12 ? soon(d, m, today) : soon(m, d, today)); // 2/13 تعني 13 فبراير
@@ -193,13 +196,10 @@ const KnfParse = (function () {
     });
     return r;
   }
-  function unitOf(v) {
-    const s = norm(v);
-    const m = s.match(/كنف\s*(?:رقم\s*)?([12])(?!\d)/);
-    if (m) return +m[1];
-    if (/كنف\s*(الثاني|اثنين|ثاني)/.test(s)) return 2;
-    if (/كنف\s*(الاول|واحد|اول)/.test(s)) return 1;
-    return 0;
+  function unitOf(v) { // لو ذُكرت الوحدتان معًا لا نختار نيابة عنه
+    const found = new Set();
+    norm(v).replace(UNIT, (x, n) => { found.add(/^(1|الاول|اول|واحد|one)/.test(n) ? 1 : 2); return x; });
+    return found.size === 1 ? [...found][0] : found.size ? -1 : 0;
   }
   function nightsOfText(v, bare) {
     const s = norm(v);
@@ -226,7 +226,7 @@ const KnfParse = (function () {
       if (f === "phone") { v = phone(v) || phone((v.match(/\+?\d[\d -]{7,}\d/) || [""])[0]); }
       else if (f === "national_id") { v = (v.match(/\d{10,}/) || [v.replace(/\D/g, "")])[0]; if (v.length !== 10) v = ""; }
       else if (["total", "deposit", "paid", "security_deposit"].includes(f)) return; // تتولاها money
-      else if (f === "unit") { const m = norm(v).match(/^\D*([12])(?!\d)/); v = unitOf(v) || (m ? +m[1] : /ثاني|اثنين/.test(norm(v)) ? 2 : /اول|واحد/.test(norm(v)) ? 1 : 0); }
+      else if (f === "unit") { const m = norm(v).match(/^\D*([12])(?!\d)/); const u = unitOf(v); if (u < 0) return; v = u || (m ? +m[1] : /ثاني|اثنين/.test(norm(v)) ? 2 : /اول|واحد/.test(norm(v)) ? 1 : 0); }
       else if (f === "nights") { v = nightsOfText(v, true); }
       else if (f === "checkin" || f === "checkout") {
         const d = dates(v, today, true);
@@ -242,7 +242,7 @@ const KnfParse = (function () {
       if (v !== "" && v !== 0 && (r[f] === undefined || r[f] === "")) r[f] = v;
     };
     const INNER = /([\s،,\-|])((?:رقم )?(?:الجوال|الهوي[هة])|الاسم|تاريخ (?:الدخول|الخروج)|الخروج|عدد الليالي|(?:[إا]جمالي )?المبلغ|ال[إا]جمالي|العربون|السعر|الوحد[هة])(?=[\s:\/=])/g;
-    clean(text).replace(INNER, (x, a, l, i, all) => /(رقم|اسم|مبلغ|قيم[هة]|سعر|[إا]جمالي)\s*$/.test(all.slice(0, i + 1)) ? x : "\n" + l).split(/\r?\n/).forEach((line) => {
+    clean(text).replace(/((?:كنف|knf)[^\S\n]*(?:رقم)?[^\S\n]*[:=\-]*)[^\S\n]*\r?\n\s*([12])[^\S\n]*(?=\r?\n|$)/gi, "$1 $2").replace(INNER, (x, a, l, i, all) => /(رقم|اسم|مبلغ|قيم[هة]|سعر|[إا]جمالي)\s*$/.test(all.slice(0, i + 1)) ? x : "\n" + l).split(/\r?\n/).forEach((line) => {
       line = line.replace(/^\s*\[[^\]]*\d[^\]]*\]\s*[^:]*:\s*/, ""); // ترويسة نسخ واتساب
       const t = line.replace(/^[^\p{L}\p{N}+]+/u, "").trim();
       if (!t) return;
@@ -255,7 +255,7 @@ const KnfParse = (function () {
       });
       if (hit) {
         const v = t.slice(hit[1].length).replace(/^\s*(\([^)]*\))?\s*[:=\/\-–؛]*\s*/, "");
-        if (v) { set(hit[0], v, hit[1]); waiting = ""; if (hit[0] !== "unit" && hit[0] !== "notes" && !r.unit) { const u = unitOf(v); if (u) r.unit = u; } }
+        if (v) { set(hit[0], v, hit[1]); waiting = ""; if (hit[0] !== "unit" && hit[0] !== "notes" && !r.unit) { const u = unitOf(v); if (u > 0) r.unit = u; } }
         else waiting = hit;
       } else if (waiting) { set(waiting[0], t, waiting[1]); waiting = ""; }
       else loose.push(t);
@@ -268,7 +268,7 @@ const KnfParse = (function () {
         if (p) { if (!r.phone) r.phone = p; s = s.replace(x, " "); }
         else if (/^[12]\d{9}$/.test(d)) { if (!r.national_id) r.national_id = d; s = s.replace(x, " "); }
       });
-      if (!r.unit) { const u = unitOf(s); if (u) r.unit = u; }
+      if (!r.unit) { const u = unitOf(s); if (u > 0) r.unit = u; }
       if (!r.nights) { const k = nightsOfText(s); if (k) r.nights = k; }
       const d = dates(s, today);
       setCheckin(d, 1);

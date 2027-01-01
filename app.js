@@ -99,6 +99,7 @@ async function busy(btn, fn) {
 const GREG = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 const MON_FMT = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { month: "long" });
 const DAY_FMT = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { weekday: "long" });
+const MADE_FMT = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { day: "numeric", month: "long", hour: "numeric", minute: "2-digit" });
 const MONTH_FMT = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { month: "long", year: "numeric" });
 const MONTH_NAME = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { month: "long" });
 let HIJRI_FMT = null;
@@ -568,6 +569,7 @@ function bookingCard(b, compact) {
     '<div class="meta">الدخول: ' + fmtGreg(b.checkin) + " " + fmtTime(state.settings.checkin_time) +
     "<br>الخروج: " + fmtGreg(b.checkout) + " " + fmtTime(state.settings.checkout_time) +
     "<br>الجوال: " + esc(b.phone) + " · المصدر: " + esc(b.source || "—") +
+    (b.created_at ? "<br>أُنشئ: " + esc(MADE_FMT.format(new Date(b.created_at))) : "") +
     (compact ? "" : "<br>الإجمالي: " + money(b.total) + " · المدفوع: " + money(b.paid) + " · المتبقي: " + money(remaining)) +
     '</div></div><span class="pill ' + b.status + '">' + STATUS_AR[b.status] + "</span></div>" +
     '<div class="btnrow"><button class="btn small secondary" data-open-booking="' + b.id + '">التفاصيل والعقد</button>' +
@@ -801,7 +803,7 @@ function renderBookings() {
 }
 /* تصدير القائمة المعروضة (حسب البحث والفلتر) إلى ملف إكسل — للمالك فقط */
 async function exportBookings() {
-  const list = filteredBookings();
+  const list = filteredBookings().sort((a, b) => b.checkin.localeCompare(a.checkin));
   if (!list.length) { toast("ما فيه حجوزات للتصدير."); return; }
   await KnfPdf.save(KnfXlsx.build([bookingsSheet(list)]), "حجوزات كنف " + todayISO() + ".xlsx");
 }
@@ -851,7 +853,9 @@ function bookingsSheet(list) {
 function filteredBookings() {
   const q = state.search.trim().replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
   const special = FILTERS[state.filter], day = opDay();
-  let list = state.bookings.slice().sort((a, b) => special ? a.checkin.localeCompare(b.checkin) : b.checkin.localeCompare(a.checkin));
+  // الأحدث إنشاءً أولًا، و«بانتظار التوقيع» حسب الأقرب دخولًا
+  const made = (b) => Date.parse(b.created_at) || 0;
+  let list = state.bookings.slice().sort((a, b) => special ? a.checkin.localeCompare(b.checkin) : made(b) - made(a) || b.checkin.localeCompare(a.checkin));
   if (special) list = list.filter((b) => b.status !== "cancelled" && special[1](b, day));
   else if (state.filter !== "all") list = list.filter((b) => b.status === state.filter);
   if (q) list = list.filter((b) => (b.guest_name + " " + b.phone + " " + (b.national_id || "")).includes(q));
@@ -924,7 +928,7 @@ function bindDateFields(root) {
 function openBookingForm(existing, preset, msg) {
   preset = preset || {};
   const b = existing || Object.assign({
-    id: uid(), unit: 1, guest_name: "", phone: "", nationality: "سعودي",
+    id: uid(), unit: msg ? null : 1, guest_name: "", phone: "", nationality: "سعودي",
     national_id: "", source: "واتساب", checkin: todayISO(), nights: 1,
     total: "", deposit_rule: "half", is_eid: false, deposit: 0, paid: "",
     security_deposit: state.settings.default_security, status: "pending", notes: ""
@@ -982,6 +986,7 @@ function openBookingForm(existing, preset, msg) {
   $("#f-cancel", modal).addEventListener("click", requestClose);
   $("#bk-form", modal).addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!unit) { toast("اختر الوحدة: كنف 1 أو كنف 2."); $("#f-unit").scrollIntoView({ block: "center" }); return; }
     const checkin = $("#f-checkin").value;
     const n = Math.max(1, Number($("#f-nights").value) || 1);
     const checkout = addDays(checkin, n);
